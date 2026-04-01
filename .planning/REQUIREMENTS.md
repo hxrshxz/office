@@ -60,26 +60,26 @@
 
 | REQ-ID | Phase | Status |
 |--------|-------|--------|
-| RENDER-01 | — | Pending |
-| RENDER-02 | — | Pending |
-| RENDER-03 | — | Pending |
-| AGENT-01 | — | Pending |
-| AGENT-02 | — | Pending |
-| AGENT-03 | — | Pending |
-| AGENT-04 | — | Pending |
-| AGENT-05 | — | Pending |
-| AGENT-06 | — | Pending |
-| INTEG-01 | — | Pending |
-| INTEG-02 | — | Pending |
-| INTEG-03 | — | Pending |
-| INTEG-04 | — | Pending |
-| UI-01 | — | Pending |
-| UI-02 | — | Pending |
-| UI-03 | — | Pending |
-| UI-04 | — | Pending |
-| CONFIG-01 | — | Pending |
-| CONFIG-02 | — | Pending |
-| CONFIG-03 | — | Pending |
+| RENDER-01 | 1 | Pending |
+| RENDER-02 | 1 | Pending |
+| RENDER-03 | 3 | Pending |
+| AGENT-01 | 2 | Pending |
+| AGENT-02 | 2 | Pending |
+| AGENT-03 | 2 | Pending |
+| AGENT-04 | 2 | Pending |
+| AGENT-05 | 2 | Pending |
+| AGENT-06 | 2 | Pending |
+| INTEG-01 | 1 | Pending |
+| INTEG-02 | 2 | Pending |
+| INTEG-03 | 2 | Pending |
+| INTEG-04 | 4 | Pending |
+| UI-01 | 3 | Pending |
+| UI-02 | 3 | Pending |
+| UI-03 | 3 | Pending |
+| UI-04 | 3 | Pending |
+| CONFIG-01 | 4 | Pending |
+| CONFIG-02 | 4 | Pending |
+| CONFIG-03 | 1 | Pending |
 
 ---
 *Last updated: 2026-04-02 after initialization*
