@@ -1,6 +1,11 @@
 import type { OfficeLayout } from '../types';
 import { TileRenderer } from './TileRenderer';
 import { FurnitureRenderer } from './FurnitureRenderer';
+import { EffectsRenderer } from './EffectsRenderer';
+import { ParticleSystem } from './ParticleSystem';
+import { CharacterManager } from '../characters/CharacterManager';
+import { spriteLoader } from './SpriteLoader';
+import { generatePlaceholderSprites } from './sprites';
 
 /**
  * IsometricEngine — Main rendering engine for the isometric office.
@@ -14,12 +19,16 @@ export class IsometricEngine {
   private ctx: CanvasRenderingContext2D;
   private tileRenderer: TileRenderer;
   private furnitureRenderer: FurnitureRenderer;
+  private effectsRenderer: EffectsRenderer;
+  private particleSystem: ParticleSystem;
+  private characterManager: CharacterManager;
 
   private animFrameId: number | null = null;
   private running = false;
   private dirty = true;
   private paused = false;
   private lastTimestamp = 0;
+  private lastDeltaSec = 0;
 
   // Camera state (set externally by React via setCamera)
   private cameraOffsetX = 0;
@@ -39,6 +48,17 @@ export class IsometricEngine {
     this.ctx = ctx;
     this.tileRenderer = new TileRenderer(layout);
     this.furnitureRenderer = new FurnitureRenderer(layout);
+    this.effectsRenderer = new EffectsRenderer();
+    this.effectsRenderer.setLayout(layout);
+    this.particleSystem = new ParticleSystem();
+    this.particleSystem.setLayout(layout);
+    this.characterManager = new CharacterManager();
+    this.characterManager.setLayout(layout);
+
+    // Initialize pre-rendered sprites (synchronous — no network needed)
+    if (!spriteLoader.ready) {
+      spriteLoader.preloadCanvasSprites(generatePlaceholderSprites());
+    }
 
     // Bind visibility handler
     this.onVisibilityChange = () => {
@@ -71,6 +91,7 @@ export class IsometricEngine {
       this.animFrameId = null;
     }
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.characterManager.destroy();
   }
 
   /** Flag that the scene needs redrawing on the next frame. */
@@ -96,6 +117,9 @@ export class IsometricEngine {
   setLayout(layout: OfficeLayout): void {
     this.tileRenderer.setLayout(layout);
     this.furnitureRenderer.setLayout(layout);
+    this.effectsRenderer.setLayout(layout);
+    this.particleSystem.setLayout(layout);
+    this.characterManager.setLayout(layout);
     this.markDirty();
   }
 
@@ -118,13 +142,21 @@ export class IsometricEngine {
 
     if (this.paused) return;
 
-    const _deltaMs = timestamp - this.lastTimestamp;
+    const deltaMs = timestamp - this.lastTimestamp;
     this.lastTimestamp = timestamp;
 
-    // Only redraw when dirty
-    if (!this.dirty) return;
-    this.dirty = false;
+    // Clamp delta to 100ms max to avoid teleporting after tab resume
+    const deltaSec = Math.min(deltaMs / 1000, 0.1);
+    this.lastDeltaSec = deltaSec;
 
+    // Update character animations every frame
+    this.characterManager.update(deltaSec);
+
+    // Update visual effects and particles
+    this.effectsRenderer.update(deltaSec);
+    this.particleSystem.update(deltaSec);
+
+    // Always redraw (characters animate continuously)
     this.render();
   };
 
@@ -145,10 +177,23 @@ export class IsometricEngine {
     const worldOffsetX = displayW / 2 / this.cameraZoom;
     const worldOffsetY = 80 / this.cameraZoom;
 
-    // Render layers in order: floor → furniture
+    // Render layers in order:
+    //  1. Floor tiles
+    //  2. Ground effects (drop shadows + ambient occlusion)
+    //  3. Furniture
+    //  4. Characters (handled by CharacterManager)
+    //  5. Screen glow on monitors (world-space, composited via 'screen' blend)
+    //  6. Particles (dust, steam, sparkles)
     this.tileRenderer.render(ctx, worldOffsetX, worldOffsetY);
-    this.furnitureRenderer.render(ctx, worldOffsetX, worldOffsetY);
+    this.effectsRenderer.renderGroundEffects(ctx, worldOffsetX, worldOffsetY);
+    this.furnitureRenderer.render(ctx, worldOffsetX, worldOffsetY, this.lastDeltaSec);
+    this.characterManager.draw(ctx, worldOffsetX, worldOffsetY, 1);
+    this.effectsRenderer.renderScreenGlow(ctx, worldOffsetX, worldOffsetY);
+    this.particleSystem.draw(ctx, worldOffsetX, worldOffsetY);
 
     ctx.restore();
+
+    // 7. Viewport-space post-processing (warm overlay + vignette)
+    this.effectsRenderer.renderPostProcessing(ctx, displayW, displayH);
   }
 }

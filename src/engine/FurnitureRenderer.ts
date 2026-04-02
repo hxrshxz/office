@@ -1,5 +1,7 @@
-import type { FurnitureItem, FurnitureType, Room, OfficeLayout } from '../types';
+import type { FurnitureItem, FurnitureType, OfficeLayout } from '../types';
 import { tileToScreen, getTileSortKey, TILE_WIDTH, TILE_HEIGHT } from './isoMath';
+import { spriteLoader } from './SpriteLoader';
+import { getSpriteAnchor } from './sprites';
 
 interface SortedFurniture {
   item: FurnitureItem;
@@ -9,12 +11,19 @@ interface SortedFurniture {
 }
 
 /**
- * Renders furniture items as illustrated vector shapes on the isometric canvas.
- * Each furniture type has a dedicated drawing method that uses Canvas 2D paths,
- * gradients, and shadows for a clean illustrated art style.
+ * Renders furniture items on the isometric canvas.
+ *
+ * Primary path: draws pre-rendered sprites from the SpriteLoader cache.
+ * Fallback path: if a sprite isn't available, falls back to the original
+ * inline vector drawing so the scene always renders.
+ *
+ * Adds drop shadows under each piece and ambient effects (screen glow,
+ * coffee steam) for visual polish.
  */
 export class FurnitureRenderer {
   private layout: OfficeLayout;
+  /** Accumulates time for pulsing glow / steam animations */
+  private animTime = 0;
 
   constructor(layout: OfficeLayout) {
     this.layout = layout;
@@ -28,7 +37,14 @@ export class FurnitureRenderer {
    * Collect all furniture from all rooms, compute world coords,
    * Z-sort by (row + col), then render in order.
    */
-  render(ctx: CanvasRenderingContext2D, offsetX: number, offsetY: number): void {
+  render(
+    ctx: CanvasRenderingContext2D,
+    offsetX: number,
+    offsetY: number,
+    deltaTime: number = 0,
+  ): void {
+    this.animTime += deltaTime;
+
     const sorted = this.getSortedFurniture();
 
     for (const entry of sorted) {
@@ -37,10 +53,23 @@ export class FurnitureRenderer {
       const sy = screen.y + offsetY;
 
       ctx.save();
-      this.renderItem(ctx, entry.item, sx, sy);
+
+      // Drop shadow under every furniture piece
+      this.drawDropShadow(ctx, entry.item, sx, sy);
+
+      // Try sprite first, fall back to vector
+      if (!this.drawSprite(ctx, entry.item, sx, sy)) {
+        this.renderItemFallback(ctx, entry.item, sx, sy);
+      }
+
+      // Ambient effects on top
+      this.drawAmbientEffects(ctx, entry.item, sx, sy);
+
       ctx.restore();
     }
   }
+
+  // ── Sorting ────────────────────────────────────────────────
 
   private getSortedFurniture(): SortedFurniture[] {
     const items: SortedFurniture[] = [];
@@ -62,7 +91,141 @@ export class FurnitureRenderer {
     return items;
   }
 
-  private renderItem(
+  // ── Sprite Rendering ──────────────────────────────────────
+
+  /**
+   * Attempt to draw the item using its pre-rendered sprite.
+   * Returns true if the sprite was drawn, false if fallback is needed.
+   */
+  private drawSprite(
+    ctx: CanvasRenderingContext2D,
+    item: FurnitureItem,
+    cx: number,
+    cy: number,
+  ): boolean {
+    if (!spriteLoader.ready) return false;
+
+    const sprite = spriteLoader.getSprite(item.type);
+    if (!sprite) return false;
+
+    const anchor = getSpriteAnchor(item.type);
+
+    // Draw with bottom-center anchoring: the sprite's bottom-center aligns
+    // with the tile center position (cx, cy)
+    ctx.drawImage(
+      sprite,
+      cx - anchor.w / 2,
+      cy - anchor.h + anchor.h * 0.15, // offset slightly up so sprites sit ON the tile
+    );
+
+    return true;
+  }
+
+  // ── Drop Shadow ────────────────────────────────────────────
+
+  private drawDropShadow(
+    ctx: CanvasRenderingContext2D,
+    item: FurnitureItem,
+    cx: number,
+    cy: number,
+  ): void {
+    // Skip shadow for architectural elements
+    if (item.type === 'wall' || item.type === 'door') return;
+
+    ctx.save();
+    ctx.globalAlpha = 0.12;
+    ctx.fillStyle = '#000';
+
+    // Scale shadow based on furniture footprint
+    const sizeMultiplier = Math.max(item.width, 1);
+    const rx = 12 * sizeMultiplier;
+    const ry = 5 * sizeMultiplier;
+
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 4, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // ── Ambient Effects ────────────────────────────────────────
+
+  private drawAmbientEffects(
+    ctx: CanvasRenderingContext2D,
+    item: FurnitureItem,
+    cx: number,
+    cy: number,
+  ): void {
+    // Screen glow on desks and screens — subtle pulsing blue-white
+    if (item.type === 'desk' || item.type === 'screen') {
+      this.drawScreenGlow(ctx, cx, cy, item.type === 'desk' ? -22 : -28);
+    }
+
+    // Coffee steam near vending machines
+    if (item.type === 'vending_machine') {
+      this.drawSteamParticles(ctx, cx, cy);
+    }
+  }
+
+  /**
+   * Pulsing screen glow effect — uses animated shadowBlur.
+   */
+  private drawScreenGlow(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    yOffset: number,
+  ): void {
+    const pulse = 0.6 + Math.sin(this.animTime * 1.8) * 0.4;
+    const glowRadius = 16 + pulse * 6;
+
+    ctx.save();
+    ctx.globalAlpha = 0.06 + pulse * 0.04;
+    const glow = ctx.createRadialGradient(
+      cx, cy + yOffset, 2,
+      cx, cy + yOffset, glowRadius,
+    );
+    glow.addColorStop(0, 'rgba(120,180,255,0.35)');
+    glow.addColorStop(0.5, 'rgba(120,180,255,0.1)');
+    glow.addColorStop(1, 'rgba(120,180,255,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(cx, cy + yOffset, glowRadius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /**
+   * Tiny rising particles near break-room items — coffee steam effect.
+   */
+  private drawSteamParticles(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+  ): void {
+    ctx.save();
+    const particleCount = 4;
+    for (let i = 0; i < particleCount; i++) {
+      const phase = (this.animTime * 0.8 + i * 1.5) % 3;
+      const progress = phase / 3; // 0→1
+      const alpha = 0.15 * (1 - progress);
+      const px = cx + Math.sin(this.animTime * 1.2 + i * 2) * 4 + 6;
+      const py = cy - 10 - progress * 18;
+      const r = 1.5 + progress * 2;
+
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = '#ddd';
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // ── Fallback Vector Drawing ────────────────────────────────
+  // Kept for resilience: if sprites haven't loaded yet or fail,
+  // we still render something recognizable.
+
+  private renderItemFallback(
     ctx: CanvasRenderingContext2D,
     item: FurnitureItem,
     cx: number,
@@ -73,8 +236,6 @@ export class FurnitureRenderer {
       drawFn(ctx, cx, cy, item);
     }
   }
-
-  // ── Drawing Functions by Furniture Type ──────────────────────
 
   private drawFunctions: Record<
     FurnitureType,
@@ -95,7 +256,6 @@ export class FurnitureRenderer {
   };
 
   // ── DESK ─────────────────────────────────────────────────────
-  // Flat surface with a monitor shape on top
 
   private drawDesk(
     ctx: CanvasRenderingContext2D,
@@ -109,12 +269,10 @@ export class FurnitureRenderer {
     const halfW = w / 2;
     const halfH = h / 2;
 
-    // Desk shadow
     ctx.shadowColor = 'rgba(0, 0, 0, 0.2)';
     ctx.shadowBlur = 6;
     ctx.shadowOffsetY = 3;
 
-    // Desktop surface (isometric parallelogram for multi-tile width)
     const topGrad = ctx.createLinearGradient(cx, cy - halfH - deskHeight, cx, cy + halfH);
     topGrad.addColorStop(0, '#c4956a');
     topGrad.addColorStop(1, '#a87d56');
@@ -130,12 +288,10 @@ export class FurnitureRenderer {
     ctx.lineWidth = 0.8;
     ctx.stroke();
 
-    // Reset shadow
     ctx.shadowColor = 'transparent';
     ctx.shadowBlur = 0;
     ctx.shadowOffsetY = 0;
 
-    // Front face of desk
     const frontGrad = ctx.createLinearGradient(cx, cy - deskHeight, cx, cy + halfH);
     frontGrad.addColorStop(0, '#a87d56');
     frontGrad.addColorStop(1, '#8b6b47');
@@ -151,7 +307,6 @@ export class FurnitureRenderer {
     ctx.lineWidth = 0.5;
     ctx.stroke();
 
-    // Left face of desk
     ctx.beginPath();
     ctx.moveTo(cx - halfW, cy - deskHeight);
     ctx.lineTo(cx, cy + halfH - deskHeight);
@@ -164,13 +319,10 @@ export class FurnitureRenderer {
     ctx.lineWidth = 0.5;
     ctx.stroke();
 
-    // Monitor on desk
     const monX = cx - 4;
     const monY = cy - deskHeight - 18;
-    // Monitor stand
     ctx.fillStyle = '#444';
     ctx.fillRect(monX - 1, monY + 12, 3, 6);
-    // Monitor screen
     const screenGrad = ctx.createLinearGradient(monX - 8, monY, monX + 8, monY + 12);
     screenGrad.addColorStop(0, '#3a3a5a');
     screenGrad.addColorStop(0.5, '#5a5a8a');
@@ -182,7 +334,6 @@ export class FurnitureRenderer {
     ctx.strokeStyle = '#222';
     ctx.lineWidth = 0.8;
     ctx.stroke();
-    // Screen glow
     ctx.beginPath();
     ctx.roundRect(monX - 6, monY + 1.5, 12, 8, 1);
     ctx.fillStyle = 'rgba(120, 180, 255, 0.35)';
@@ -191,15 +342,10 @@ export class FurnitureRenderer {
 
   // ── CHAIR ────────────────────────────────────────────────────
 
-  private drawChair(
-    ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-  ): void {
+  private drawChair(ctx: CanvasRenderingContext2D, cx: number, cy: number): void {
     const seatSize = 14;
     const seatHeight = 6;
 
-    // Chair legs (small lines)
     ctx.strokeStyle = '#555';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -211,7 +357,6 @@ export class FurnitureRenderer {
     ctx.lineTo(cx, cy + 10);
     ctx.stroke();
 
-    // Seat cushion (rounded iso shape)
     const cushGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, seatSize);
     cushGrad.addColorStop(0, '#4a4a4a');
     cushGrad.addColorStop(1, '#2d2d2d');
@@ -223,7 +368,6 @@ export class FurnitureRenderer {
     ctx.lineWidth = 0.6;
     ctx.stroke();
 
-    // Backrest (small arc behind seat)
     ctx.beginPath();
     ctx.ellipse(cx, cy - seatHeight, seatSize / 2.5, seatSize / 5, 0, Math.PI, Math.PI * 2);
     ctx.fillStyle = '#3a3a3a';
@@ -234,18 +378,12 @@ export class FurnitureRenderer {
   }
 
   // ── PLANT ────────────────────────────────────────────────────
-  // Green oval/triangle foliage on a terracotta pot
 
-  private drawPlant(
-    ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-  ): void {
+  private drawPlant(ctx: CanvasRenderingContext2D, cx: number, cy: number): void {
     ctx.shadowColor = 'rgba(0, 0, 0, 0.15)';
     ctx.shadowBlur = 4;
     ctx.shadowOffsetY = 2;
 
-    // Pot
     const potGrad = ctx.createLinearGradient(cx - 6, cy, cx + 6, cy + 12);
     potGrad.addColorStop(0, '#c4713b');
     potGrad.addColorStop(1, '#a85a2a');
@@ -261,7 +399,6 @@ export class FurnitureRenderer {
     ctx.lineWidth = 0.6;
     ctx.stroke();
 
-    // Pot rim
     ctx.beginPath();
     ctx.ellipse(cx, cy, 8, 3, 0, 0, Math.PI * 2);
     ctx.fillStyle = '#d4814b';
@@ -274,7 +411,6 @@ export class FurnitureRenderer {
     ctx.shadowBlur = 0;
     ctx.shadowOffsetY = 0;
 
-    // Foliage — layered ovals for a bushy look
     const leafColors = ['#2d8a4e', '#3ba55d', '#4cc06c', '#3ba55d'];
     const positions = [
       { dx: 0, dy: -16, rx: 11, ry: 9 },
@@ -310,7 +446,6 @@ export class FurnitureRenderer {
     const boardH = 24;
     const standH = 8;
 
-    // Stand legs
     ctx.strokeStyle = '#999';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -320,21 +455,17 @@ export class FurnitureRenderer {
     ctx.lineTo(cx + w / 3, cy + standH + 10);
     ctx.stroke();
 
-    // Board frame
     ctx.shadowColor = 'rgba(0, 0, 0, 0.15)';
     ctx.shadowBlur = 5;
     ctx.shadowOffsetY = 2;
-
     ctx.beginPath();
     ctx.roundRect(cx - w / 2 - 2, cy - boardH + 2, w + 4, boardH + 4, 2);
     ctx.fillStyle = '#888';
     ctx.fill();
-
     ctx.shadowColor = 'transparent';
     ctx.shadowBlur = 0;
     ctx.shadowOffsetY = 0;
 
-    // White surface
     const boardGrad = ctx.createLinearGradient(cx, cy - boardH, cx, cy);
     boardGrad.addColorStop(0, '#ffffff');
     boardGrad.addColorStop(1, '#f0f0f0');
@@ -346,7 +477,6 @@ export class FurnitureRenderer {
     ctx.lineWidth = 0.5;
     ctx.stroke();
 
-    // Scribble marks
     ctx.strokeStyle = 'rgba(50, 50, 200, 0.3)';
     ctx.lineWidth = 0.8;
     ctx.beginPath();
@@ -359,28 +489,19 @@ export class FurnitureRenderer {
     ctx.stroke();
   }
 
-  // ── SCREEN (standalone monitor) ──────────────────────────────
+  // ── SCREEN ──────────────────────────────────────────────────
 
-  private drawScreen(
-    ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-  ): void {
-    // Stand
+  private drawScreen(ctx: CanvasRenderingContext2D, cx: number, cy: number): void {
     ctx.fillStyle = '#555';
     ctx.fillRect(cx - 2, cy - 4, 4, 10);
-
-    // Base
     ctx.beginPath();
     ctx.ellipse(cx, cy + 6, 8, 3, 0, 0, Math.PI * 2);
     ctx.fillStyle = '#444';
     ctx.fill();
 
-    // Screen
     ctx.shadowColor = 'rgba(0, 0, 0, 0.2)';
     ctx.shadowBlur = 4;
     ctx.shadowOffsetY = 2;
-
     const screenGrad = ctx.createLinearGradient(cx - 12, cy - 20, cx + 12, cy - 4);
     screenGrad.addColorStop(0, '#2a2a4a');
     screenGrad.addColorStop(0.5, '#3a3a6a');
@@ -392,12 +513,10 @@ export class FurnitureRenderer {
     ctx.strokeStyle = '#1a1a2a';
     ctx.lineWidth = 1;
     ctx.stroke();
-
     ctx.shadowColor = 'transparent';
     ctx.shadowBlur = 0;
     ctx.shadowOffsetY = 0;
 
-    // Screen glow
     ctx.beginPath();
     ctx.roundRect(cx - 10, cy - 18, 20, 12, 1);
     ctx.fillStyle = 'rgba(100, 160, 255, 0.25)';
@@ -418,8 +537,6 @@ export class FurnitureRenderer {
     ctx.shadowColor = 'rgba(0, 0, 0, 0.2)';
     ctx.shadowBlur = 5;
     ctx.shadowOffsetY = 2;
-
-    // Main body
     const bodyGrad = ctx.createLinearGradient(cx - w / 2, cy - shelfH, cx + w / 2, cy);
     bodyGrad.addColorStop(0, '#8b6b47');
     bodyGrad.addColorStop(1, '#6b4f33');
@@ -430,12 +547,10 @@ export class FurnitureRenderer {
     ctx.strokeStyle = '#5a3e26';
     ctx.lineWidth = 0.8;
     ctx.stroke();
-
     ctx.shadowColor = 'transparent';
     ctx.shadowBlur = 0;
     ctx.shadowOffsetY = 0;
 
-    // Shelf dividers (horizontal lines)
     ctx.strokeStyle = '#5a3e26';
     ctx.lineWidth = 0.8;
     const shelves = 3;
@@ -447,7 +562,6 @@ export class FurnitureRenderer {
       ctx.stroke();
     }
 
-    // Books on shelves (colored rectangles)
     const bookColors = ['#c04040', '#4060b0', '#40a050', '#d0a030', '#8050a0', '#d06030'];
     let colorIdx = 0;
     for (let i = 0; i <= shelves; i++) {
@@ -467,19 +581,13 @@ export class FurnitureRenderer {
 
   // ── VENDING MACHINE ──────────────────────────────────────────
 
-  private drawVendingMachine(
-    ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-  ): void {
+  private drawVendingMachine(ctx: CanvasRenderingContext2D, cx: number, cy: number): void {
     const machW = 20;
     const machH = 34;
 
     ctx.shadowColor = 'rgba(0, 0, 0, 0.25)';
     ctx.shadowBlur = 6;
     ctx.shadowOffsetY = 3;
-
-    // Main body
     const bodyGrad = ctx.createLinearGradient(cx - machW / 2, cy - machH, cx + machW / 2, cy);
     bodyGrad.addColorStop(0, '#e8e8e8');
     bodyGrad.addColorStop(1, '#c8c8c8');
@@ -490,12 +598,10 @@ export class FurnitureRenderer {
     ctx.strokeStyle = '#999';
     ctx.lineWidth = 0.8;
     ctx.stroke();
-
     ctx.shadowColor = 'transparent';
     ctx.shadowBlur = 0;
     ctx.shadowOffsetY = 0;
 
-    // Display window (upper section with colored items)
     const winGrad = ctx.createLinearGradient(cx, cy - machH + 3, cx, cy - machH / 2);
     winGrad.addColorStop(0, '#1a3a5c');
     winGrad.addColorStop(1, '#2a5a8c');
@@ -504,28 +610,18 @@ export class FurnitureRenderer {
     ctx.fillStyle = winGrad;
     ctx.fill();
 
-    // Product rows (small colored dots)
     const dotColors = ['#ff4444', '#44ff44', '#4488ff', '#ffaa00'];
     for (let row = 0; row < 3; row++) {
       for (let col = 0; col < 3; col++) {
         ctx.beginPath();
-        ctx.arc(
-          cx - 5 + col * 5,
-          cy - machH + 7 + row * 5,
-          1.5,
-          0,
-          Math.PI * 2,
-        );
+        ctx.arc(cx - 5 + col * 5, cy - machH + 7 + row * 5, 1.5, 0, Math.PI * 2);
         ctx.fillStyle = dotColors[(row + col) % dotColors.length];
         ctx.fill();
       }
     }
 
-    // Coin slot
     ctx.fillStyle = '#333';
     ctx.fillRect(cx + machW / 2 - 5, cy - machH / 3, 2, 5);
-
-    // Dispenser slot at bottom
     ctx.beginPath();
     ctx.roundRect(cx - machW / 2 + 3, cy - 6, machW - 6, 5, 1);
     ctx.fillStyle = '#222';
@@ -546,8 +642,6 @@ export class FurnitureRenderer {
     ctx.shadowColor = 'rgba(0, 0, 0, 0.2)';
     ctx.shadowBlur = 5;
     ctx.shadowOffsetY = 2;
-
-    // Back rest
     const backGrad = ctx.createLinearGradient(cx, cy - couchH - 6, cx, cy - 2);
     backGrad.addColorStop(0, '#5a6a8a');
     backGrad.addColorStop(1, '#4a5a7a');
@@ -558,12 +652,10 @@ export class FurnitureRenderer {
     ctx.strokeStyle = '#3a4a6a';
     ctx.lineWidth = 0.6;
     ctx.stroke();
-
     ctx.shadowColor = 'transparent';
     ctx.shadowBlur = 0;
     ctx.shadowOffsetY = 0;
 
-    // Seat cushion
     const seatGrad = ctx.createLinearGradient(cx, cy - 6, cx, cy + 4);
     seatGrad.addColorStop(0, '#6a7a9a');
     seatGrad.addColorStop(1, '#5a6a8a');
@@ -575,7 +667,6 @@ export class FurnitureRenderer {
     ctx.lineWidth = 0.5;
     ctx.stroke();
 
-    // Armrests
     for (const side of [-1, 1]) {
       ctx.beginPath();
       ctx.roundRect(
@@ -589,7 +680,6 @@ export class FurnitureRenderer {
       ctx.fill();
     }
 
-    // Cushion seam lines
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.1)';
     ctx.lineWidth = 0.5;
     ctx.beginPath();
@@ -614,8 +704,6 @@ export class FurnitureRenderer {
     ctx.shadowColor = 'rgba(0, 0, 0, 0.15)';
     ctx.shadowBlur = 4;
     ctx.shadowOffsetY = 2;
-
-    // Table top (isometric diamond)
     const topGrad = ctx.createLinearGradient(cx, cy - halfH - tableHeight, cx, cy + halfH - tableHeight);
     topGrad.addColorStop(0, '#d4c4a8');
     topGrad.addColorStop(1, '#c0b090');
@@ -630,12 +718,10 @@ export class FurnitureRenderer {
     ctx.strokeStyle = '#a09070';
     ctx.lineWidth = 0.8;
     ctx.stroke();
-
     ctx.shadowColor = 'transparent';
     ctx.shadowBlur = 0;
     ctx.shadowOffsetY = 0;
 
-    // Front face
     ctx.beginPath();
     ctx.moveTo(cx, cy + halfH - tableHeight);
     ctx.lineTo(cx + halfW, cy - tableHeight);
@@ -648,7 +734,6 @@ export class FurnitureRenderer {
     ctx.lineWidth = 0.5;
     ctx.stroke();
 
-    // Left face
     ctx.beginPath();
     ctx.moveTo(cx - halfW, cy - tableHeight);
     ctx.lineTo(cx, cy + halfH - tableHeight);
@@ -664,18 +749,12 @@ export class FurnitureRenderer {
 
   // ── LAMP ─────────────────────────────────────────────────────
 
-  private drawLamp(
-    ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-  ): void {
-    // Base
+  private drawLamp(ctx: CanvasRenderingContext2D, cx: number, cy: number): void {
     ctx.beginPath();
     ctx.ellipse(cx, cy + 6, 6, 2.5, 0, 0, Math.PI * 2);
     ctx.fillStyle = '#555';
     ctx.fill();
 
-    // Pole
     ctx.strokeStyle = '#666';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -683,7 +762,6 @@ export class FurnitureRenderer {
     ctx.lineTo(cx, cy - 18);
     ctx.stroke();
 
-    // Lamp shade
     const shadeGrad = ctx.createRadialGradient(cx, cy - 20, 0, cx, cy - 20, 10);
     shadeGrad.addColorStop(0, '#fff8e0');
     shadeGrad.addColorStop(1, '#e8d8a0');
@@ -699,7 +777,6 @@ export class FurnitureRenderer {
     ctx.lineWidth = 0.5;
     ctx.stroke();
 
-    // Light glow
     const glowGrad = ctx.createRadialGradient(cx, cy - 12, 0, cx, cy - 12, 14);
     glowGrad.addColorStop(0, 'rgba(255, 248, 200, 0.2)');
     glowGrad.addColorStop(1, 'rgba(255, 248, 200, 0)');
