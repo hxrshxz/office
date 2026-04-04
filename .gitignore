@@ -1,24 +1,37 @@
+# Compiled output
+out
+dist
+node_modules
+*.tsbuildinfo
+
 # Logs
-logs
+/logs
 *.log
 npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
 
-node_modules
-dist
-dist-ssr
-*.local
-
-# Editor directories and files
-.vscode/*
-!.vscode/extensions.json
-.idea
+# OS
 .DS_Store
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
+Thumbs.db
+
+# IDE
+.vscode-test/
+/.idea
+
+# E2E test artifacts
+test-results/
+playwright-report/
+
+# Build artifacts
+*.vsix
+*.map
+
+# Environment files
+.env*
+!.env.example
+
+# Project-specific
+.claude/
+/sprites-export
+
+# Local notes (not for commit)
+/notes/
