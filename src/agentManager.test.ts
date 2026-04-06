@@ -877,6 +877,12 @@ async function main(): Promise<void> {
             id: 6,
             parentToolId: 'call-parent',
           },
+          {
+            type: 'agentStatus',
+            id: 6,
+            status: 'active',
+            detail: undefined,
+          },
         ]);
       },
     );
@@ -930,6 +936,12 @@ async function main(): Promise<void> {
             toolId: 'sub-call-1',
             status: 'Task',
             taskLabel: 'Phase 2 child task',
+          },
+          {
+            type: 'agentStatus',
+            id: 10,
+            status: 'active',
+            detail: undefined,
           },
         ]);
       },
@@ -993,6 +1005,12 @@ async function main(): Promise<void> {
             type: 'subagentToolPermission',
             id: 9,
             parentToolId: 'call-parent',
+          },
+          {
+            type: 'agentStatus',
+            id: 9,
+            status: 'active',
+            detail: undefined,
           },
         ]);
       },

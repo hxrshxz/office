@@ -4,6 +4,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 
 import {
+  buildCollabAgentSnapshots,
   getProjectDirPath,
   launchNewTerminal,
   launchRuntimeTerminal,
@@ -26,6 +27,10 @@ import {
   sendFloorTilesToWebview,
   sendWallTilesToWebview,
 } from './assetLoader.js';
+import type { CallScope, CallState } from './call/types.js';
+import type { SendChatMessage } from './chat/types.js';
+import type { CollabRoomSession, CollabRoomSnapshot, RoomClient } from './collab/index.js';
+import { createRoomClient, RoomStatePublisher } from './collab/index.js';
 import { readConfig, writeConfig } from './configPersistence.js';
 import {
   GLOBAL_KEY_ALWAYS_SHOW_LABELS,
@@ -51,10 +56,15 @@ import {
 } from './fileWatcher.js';
 import type { LayoutWatcher } from './layoutPersistence.js';
 import { readLayoutFromFile, watchLayoutFile, writeLayoutToFile } from './layoutPersistence.js';
+import { startCallServer, stopCallServer } from './livekit/callServer.js';
+import { generateToken } from './livekit/tokenService.js';
+import type { CallServerInfo, LiveKitTokenResponse } from './livekit/types.js';
 import type { OpenCodeOfficeEvent } from './openCodeActivitySource.js';
 import { OpenCodeActivitySource } from './openCodeActivitySource.js';
+import { deliverPromptToAgent } from './promptDelivery.js';
 import { getOpenCodeLaunchFailureMessage } from './runtimeAdapter.js';
-import type { AgentState, OpenCodeActivityTransport } from './types.js';
+import { getSpeechBridgeConfigState, HandyBridgeRuntime } from './speech/index.js';
+import type { AgentState, OpenCodeActivityTransport, SettingsLoadedMessage } from './types.js';
 
 export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
   nextAgentId = { current: 1 };
@@ -94,6 +104,22 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
   // Backend-only scaffold for OpenCode activity transport.
   openCodeActivitySources = new Map<number, OpenCodeActivitySource>();
   openCodeActivityRetryTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  private readonly roomClient: RoomClient = createRoomClient();
+  private readonly roomStatePublisher = new RoomStatePublisher(this.roomClient, () =>
+    this.buildCollabRoomSnapshot(),
+  );
+  private collabRoomSession: CollabRoomSession | null = null;
+  private callState: CallState = {
+    joined: false,
+    scope: 'global',
+    muted: false,
+    deafened: false,
+  };
+  private chatSubscription: { dispose(): void } | null = null;
+  private callSignalSubscription: { dispose(): void } | null = null;
+  private roomSnapshotSubscription: { dispose(): void } | null = null;
+  private roomEventSubscription: { dispose(): void } | null = null;
+  private speechBridgeRuntime: HandyBridgeRuntime | null = null;
 
   constructor(private readonly context: vscode.ExtensionContext) {}
 
@@ -103,6 +129,193 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
 
   private get webview(): vscode.Webview | undefined {
     return this.webviewView?.webview;
+  }
+
+  private get roomAwareWebview(): vscode.Webview | undefined {
+    const webview = this.webview;
+    if (!webview) {
+      return undefined;
+    }
+    return {
+      ...webview,
+      postMessage: async (message: Record<string, unknown>) => {
+        if (this.isOfficeEventMessage(message)) {
+          await this.emitTranscriptOfficeEvent(message as unknown as OpenCodeOfficeEvent);
+        }
+        if (
+          (message.type === 'agentCreated' || message.type === 'agentClosed') &&
+          typeof message.id === 'number'
+        ) {
+          await this.publishCollabSnapshot();
+        }
+        return webview.postMessage(message);
+      },
+    } as vscode.Webview;
+  }
+
+  private isOfficeEventMessage(message: Record<string, unknown>): boolean {
+    if (typeof message.type !== 'string' || typeof message.id !== 'number') {
+      return false;
+    }
+    return new Set([
+      'agentStatus',
+      'agentToolsClear',
+      'agentToolStart',
+      'agentToolDone',
+      'agentToolPermission',
+      'agentToolPermissionClear',
+      'subagentToolStart',
+      'subagentToolDone',
+      'subagentClear',
+      'subagentToolPermission',
+      'agentIdle',
+    ]).has(message.type);
+  }
+
+  private buildCollabRoomSnapshot(): CollabRoomSnapshot {
+    return {
+      agents: buildCollabAgentSnapshots(this.agents),
+      layout: readLayoutFromFile(),
+    };
+  }
+
+  private async publishCollabSnapshot(): Promise<void> {
+    if (this.collabRoomSession?.role !== 'host') {
+      return;
+    }
+    await this.roomStatePublisher.publishSnapshot();
+  }
+
+  private postCollabRoomState(): void {
+    if (!this.collabRoomSession) {
+      return;
+    }
+    this.webview?.postMessage({
+      type: 'collabRoomState',
+      roomId: this.collabRoomSession.roomId,
+      role: this.collabRoomSession.role,
+    });
+  }
+
+  private subscribeToRoomState(): void {
+    this.roomSnapshotSubscription?.dispose();
+    this.roomSnapshotSubscription = this.roomClient.subscribeToRoomSnapshots((message) => {
+      void this.webview?.postMessage({
+        type: 'collabRoomSnapshot',
+        roomId: message.roomId,
+        participants: message.participants,
+        snapshot: message.snapshot,
+      });
+    });
+    this.roomEventSubscription?.dispose();
+    this.roomEventSubscription = this.roomClient.subscribeToRoomEvents((message) => {
+      void this.webview?.postMessage({
+        type: 'collabRoomEvent',
+        roomId: message.roomId,
+        event: message.event,
+      });
+    });
+  }
+
+  private async createCollabRoom(): Promise<void> {
+    this.collabRoomSession = await this.roomClient.createRoom();
+    this.roomClient.registerHostPromptHandler((agentId, text, source) =>
+      this.deliverPrompt(agentId, text, source),
+    );
+    this.subscribeToRoomChat();
+    this.subscribeToRoomState();
+    this.postCollabRoomState();
+    await this.publishCollabSnapshot();
+  }
+
+  private async joinCollabRoom(roomId: string): Promise<void> {
+    this.collabRoomSession = await this.roomClient.joinRoom(roomId);
+    this.subscribeToRoomChat();
+    this.subscribeToRoomState();
+    this.postCollabRoomState();
+  }
+
+  private subscribeToRoomChat(): void {
+    this.chatSubscription?.dispose();
+    this.chatSubscription = this.roomClient.subscribeToChat((message) => {
+      void this.webview?.postMessage(message);
+    });
+  }
+
+  private subscribeToCallSignals(): void {
+    this.callSignalSubscription?.dispose();
+    this.callSignalSubscription = this.roomClient.subscribeToCallSignals((signal) => {
+      void this.webview?.postMessage({
+        type: 'callSignal',
+        scope: signal.scope,
+        roomId: signal.roomId,
+        payload: signal.payload,
+      });
+    });
+  }
+
+  private async sendChatMessage(message: SendChatMessage): Promise<void> {
+    const text = message.text.trim();
+    if (!text) {
+      return;
+    }
+    await this.roomClient.sendChatMessage(message.channel, text);
+  }
+
+  private async emitTranscriptOfficeEvent(event: OpenCodeOfficeEvent): Promise<void> {
+    if (this.collabRoomSession?.role !== 'host') {
+      return;
+    }
+    await this.roomStatePublisher.publishEvent(event);
+  }
+
+  private postCallState(): void {
+    this.webview?.postMessage({
+      type: 'callState',
+      joined: this.callState.joined,
+      scope: this.callState.scope,
+      roomId: this.callState.roomId,
+      muted: this.callState.muted,
+      deafened: this.callState.deafened,
+    });
+  }
+
+  private async joinCall(scope: CallScope): Promise<void> {
+    const roomId = scope === 'room' ? this.collabRoomSession?.roomId : undefined;
+    await this.roomClient.joinCall({ scope, roomId });
+    this.subscribeToCallSignals();
+    this.callState = {
+      ...this.callState,
+      joined: true,
+      scope,
+      roomId,
+    };
+    this.postCallState();
+  }
+
+  private async leaveCall(): Promise<void> {
+    await this.roomClient.leaveCall({
+      scope: this.callState.scope,
+      roomId: this.callState.scope === 'room' ? this.callState.roomId : undefined,
+    });
+    this.callSignalSubscription?.dispose();
+    this.callSignalSubscription = null;
+    this.callState = {
+      ...this.callState,
+      joined: false,
+    };
+    this.postCallState();
+  }
+
+  private async sendCallSignal(scope: CallScope, payload: Record<string, unknown>): Promise<void> {
+    if (!this.callState.joined) {
+      return;
+    }
+    await this.roomClient.sendCallSignal({
+      scope,
+      roomId: scope === 'room' ? this.collabRoomSession?.roomId : undefined,
+      payload,
+    });
   }
 
   private persistAgents = (): void => {
@@ -269,6 +482,77 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
       }
     }
     this.webview?.postMessage(event);
+    if (this.collabRoomSession?.role === 'host') {
+      void this.roomStatePublisher.publishEvent(event);
+    }
+  }
+
+  private async deliverPrompt(
+    agentId: number,
+    text: string,
+    source: 'typed' | 'voice' | 'remote-user',
+    sharedPromptSender?: (
+      agentId: number,
+      text: string,
+      source: 'typed' | 'voice' | 'remote-user',
+    ) => Promise<void>,
+  ): Promise<void> {
+    const agent = this.agents.get(agentId);
+    if (!text) {
+      return;
+    }
+
+    try {
+      if (sharedPromptSender) {
+        await sharedPromptSender(agentId, text, source);
+        return;
+      }
+      if (!agent) {
+        return;
+      }
+      await deliverPromptToAgent(agent, text, source);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      if (agent) {
+        agent.status = 'error';
+        agent.statusDetail = detail;
+        agent.isWaiting = false;
+        agent.permissionSent = false;
+      }
+      this.webview?.postMessage({ type: 'agentStatus', id: agentId, status: 'error', detail });
+    }
+  }
+
+  private postSpeechBridgeError(stage: 'transcribe', error: unknown): void {
+    this.webview?.postMessage({
+      type: 'speechBridgeError',
+      stage,
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  private resetSpeechBridgeRuntime(): HandyBridgeRuntime {
+    this.speechBridgeRuntime?.dispose();
+    const runtime = new HandyBridgeRuntime(getSpeechBridgeConfigState(readConfig()));
+    this.speechBridgeRuntime = runtime;
+    return runtime;
+  }
+
+  private getSpeechBridgeRuntime(): HandyBridgeRuntime {
+    return this.speechBridgeRuntime ?? this.resetSpeechBridgeRuntime();
+  }
+
+  private async requestSpeechTranscription(): Promise<void> {
+    try {
+      const client = await this.getSpeechBridgeRuntime().ensureReady();
+      const transcript = await client.transcribeOnce();
+      this.webview?.postMessage({
+        type: 'speechBridgeTranscript',
+        transcript,
+      });
+    } catch (error) {
+      this.postSpeechBridgeError('transcribe', error);
+    }
   }
 
   private async attachOpenCodeActivitySource(agent: AgentState): Promise<void> {
@@ -373,7 +657,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
       this.permissionTimers,
       this.jsonlPollTimers,
       this.projectScanTimer,
-      this.webview,
+      this.roomAwareWebview,
       this.persistAgents,
       folderPath,
       bypassPermissions,
@@ -386,6 +670,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     if (!createdAgent) {
       return;
     }
+    await this.publishCollabSnapshot();
   }
 
   async createOpenCodeAgent(folderPath?: string, bypassPermissions = false): Promise<void> {
@@ -475,7 +760,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
       this.permissionTimers,
       this.jsonlPollTimers,
       this.projectScanTimer,
-      this.webview,
+      this.roomAwareWebview,
       this.persistAgents,
       folderPath,
       bypassPermissions,
@@ -512,16 +797,42 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           // External agents (extension panel) have no terminal to focus
         }
       } else if (message.type === 'sendInput') {
-        const agent = this.agents.get(message.id);
-        if (agent?.terminalRef && message.text) {
-          agent.terminalRef.show();
-          agent.terminalRef.sendText(message.text);
+        const source =
+          message.source === 'voice' || message.source === 'remote-user'
+            ? (message.source as 'voice' | 'remote-user')
+            : 'typed';
+        if (message.viaCollabHost === true && this.collabRoomSession?.role === 'guest') {
+          await this.deliverPrompt(
+            message.id as number,
+            message.text as string,
+            source === 'typed' ? 'remote-user' : source,
+            async (agentId, text, forwardedSource) =>
+              this.roomClient.sendSharedPrompt(agentId, text, forwardedSource),
+          );
+        } else {
+          await this.deliverPrompt(message.id as number, message.text as string, source);
         }
+      } else if (message.type === 'sendChatMessage') {
+        await this.sendChatMessage(message as SendChatMessage);
+      } else if (message.type === 'requestSpeechTranscription') {
+        await this.requestSpeechTranscription();
       } else if (message.type === 'closeAgent') {
         const agent = this.agents.get(message.id);
         if (agent) {
           if (agent.terminalRef) {
             agent.terminalRef.dispose();
+            removeAgent(
+              message.id,
+              this.agents,
+              this.fileWatchers,
+              this.pollingTimers,
+              this.waitingTimers,
+              this.permissionTimers,
+              this.jsonlPollTimers,
+              this.persistAgents,
+            );
+            this.disposeOpenCodeActivitySource(message.id);
+            await this.roomAwareWebview?.postMessage({ type: 'agentClosed', id: message.id });
           } else {
             // External agent — remove from tracking and dismiss the file
             // so the external scanner doesn't re-adopt it
@@ -537,7 +848,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
               this.persistAgents,
             );
             this.disposeOpenCodeActivitySource(message.id);
-            webviewView.webview.postMessage({ type: 'agentClosed', id: message.id });
+            this.roomAwareWebview?.postMessage({ type: 'agentClosed', id: message.id });
           }
         }
       } else if (message.type === 'saveAgentSeats') {
@@ -547,6 +858,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
       } else if (message.type === 'saveLayout') {
         this.layoutWatcher?.markOwnWrite();
         writeLayoutToFile(message.layout as Record<string, unknown>);
+        await this.publishCollabSnapshot();
       } else if (message.type === 'setSoundEnabled') {
         this.context.globalState.update(GLOBAL_KEY_SOUND_ENABLED, message.enabled);
       } else if (message.type === 'setLastSeenVersion') {
@@ -601,7 +913,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
               this.persistAgents,
             );
             this.disposeOpenCodeActivitySource(id);
-            this.webview?.postMessage({ type: 'agentClosed', id });
+            this.roomAwareWebview?.postMessage({ type: 'agentClosed', id });
           }
         }
       } else if (message.type === 'webviewReady') {
@@ -620,7 +932,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
             this.jsonlPollTimers,
             this.projectScanTimer,
             this.activeAgentId,
-            this.webview,
+            this.roomAwareWebview,
             this.persistAgents,
           );
         } catch (error) {
@@ -653,7 +965,10 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
         }
         this.watchAllSessions.current = watchAllSessions;
         const config = readConfig();
-        this.webview?.postMessage({
+        const speechBridge = await this.resetSpeechBridgeRuntime().getBootstrapState();
+        const collabTransport = this.roomClient.getTransportInfo();
+        const hasRemoteCollabTransport = collabTransport.kind === 'websocket';
+        const settingsLoaded: SettingsLoadedMessage = {
           type: 'settingsLoaded',
           soundEnabled,
           lastSeenVersion,
@@ -662,7 +977,16 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           alwaysShowLabels,
           subagentDisplay,
           externalAssetDirectories: config.externalAssetDirectories,
-        });
+          speechBridge,
+          capabilities: {
+            collab: {
+              rooms: hasRemoteCollabTransport,
+              chat: hasRemoteCollabTransport,
+              call: hasRemoteCollabTransport,
+            },
+          },
+        };
+        this.webview?.postMessage(settingsLoaded);
 
         // Send workspace folders to webview (only when multi-root)
         const wsFolders = vscode.workspace.workspaceFolders;
@@ -689,7 +1013,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
             this.pollingTimers,
             this.waitingTimers,
             this.permissionTimers,
-            this.webview,
+            this.roomAwareWebview,
             this.persistAgents,
           );
 
@@ -705,7 +1029,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
               this.waitingTimers,
               this.permissionTimers,
               this.jsonlPollTimers,
-              this.webview,
+              this.roomAwareWebview,
               this.persistAgents,
               this.watchAllSessions,
             );
@@ -730,7 +1054,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
                     this.pollingTimers,
                     this.waitingTimers,
                     this.permissionTimers,
-                    this.webview,
+                    this.roomAwareWebview,
                     this.persistAgents,
                   );
                 }
@@ -747,7 +1071,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
             this.waitingTimers,
             this.permissionTimers,
             this.jsonlPollTimers,
-            this.webview,
+            this.roomAwareWebview,
             this.persistAgents,
           );
         }
@@ -846,6 +1170,27 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
         })();
         sendExistingAgents(this.agents, this.context, this.webview);
         await this.attachOpenCodeActivitySources();
+      } else if (message.type === 'collabCreateRoom') {
+        await this.createCollabRoom();
+      } else if (message.type === 'collabJoinRoom') {
+        await this.joinCollabRoom(message.roomId as string);
+      } else if (message.type === 'callJoin') {
+        await this.joinCall(message.scope === 'room' ? 'room' : 'global');
+      } else if (message.type === 'callLeave') {
+        await this.leaveCall();
+      } else if (message.type === 'callSignal') {
+        await this.sendCallSignal(
+          message.scope === 'room' ? 'room' : 'global',
+          (message.payload as Record<string, unknown>) ?? {},
+        );
+      } else if (message.type === 'joinLiveKitCall') {
+        await this.handleJoinLiveKitCall(
+          message.roomName as string,
+          message.participantIdentity as string,
+          message.participantName as string | undefined,
+        );
+      } else if (message.type === 'leaveLiveKitCall') {
+        await this.handleLeaveLiveKitCall();
       } else if (message.type === 'requestDiagnostics') {
         // Send connection diagnostics for all agents to the Debug View
         const diagnostics: Array<Record<string, unknown>> = [];
@@ -981,7 +1326,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
             this.persistAgents,
           );
           this.disposeOpenCodeActivitySource(id);
-          webviewView.webview.postMessage({ type: 'agentClosed', id });
+          this.roomAwareWebview?.postMessage({ type: 'agentClosed', id });
         }
       }
     });
@@ -1057,7 +1402,111 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     });
   }
 
+  private async handleJoinLiveKitCall(
+    roomName: string | undefined,
+    participantIdentity: string | undefined,
+    participantName?: string,
+  ): Promise<void> {
+    try {
+      const resolvedRoomName = roomName?.trim() || this.collabRoomSession?.roomId || 'pixel-agents';
+      const resolvedParticipantIdentity =
+        participantIdentity?.trim() || `pixel-agent-${crypto.randomUUID()}`;
+      const resolvedParticipantName = participantName?.trim() || undefined;
+
+      // 1. Generate a LiveKit token
+      let tokenResponse: LiveKitTokenResponse;
+      try {
+        tokenResponse = await generateToken({
+          roomName: resolvedRoomName,
+          participantIdentity: resolvedParticipantIdentity,
+          participantName: resolvedParticipantName,
+        });
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        this.webview?.postMessage({
+          type: 'liveKitCallStatus',
+          status: 'error',
+          error: detail,
+        });
+        return;
+      }
+
+      // 2. Start the local HTTP server for the companion page
+      const extensionPath = this.extensionUri.fsPath;
+      let serverInfo: CallServerInfo;
+      try {
+        serverInfo = await startCallServer(extensionPath);
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        this.webview?.postMessage({
+          type: 'liveKitCallStatus',
+          status: 'error',
+          error: `Failed to start call server: ${detail}`,
+        });
+        return;
+      }
+
+      // 3. Open the companion page in the default browser with token params
+      const params = new URLSearchParams({
+        token: tokenResponse.token,
+        serverUrl: tokenResponse.serverUrl,
+        roomName: tokenResponse.roomName,
+      });
+      const callUrl = `${serverInfo.url}?${params.toString()}`;
+      const didOpenBrowser = await vscode.env.openExternal(vscode.Uri.parse(callUrl));
+      if (!didOpenBrowser) {
+        this.webview?.postMessage({
+          type: 'liveKitCallStatus',
+          status: 'error',
+          error: 'Failed to open LiveKit call in your browser.',
+        });
+        return;
+      }
+
+      // 4. Report success to the webview
+      this.webview?.postMessage({
+        type: 'liveKitCallStatus',
+        status: 'joined',
+        roomName: tokenResponse.roomName,
+        serverUrl: tokenResponse.serverUrl,
+        port: serverInfo.port,
+      });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      this.webview?.postMessage({
+        type: 'liveKitCallStatus',
+        status: 'error',
+        error: detail,
+      });
+    }
+  }
+
+  private async handleLeaveLiveKitCall(): Promise<void> {
+    try {
+      await stopCallServer();
+      this.webview?.postMessage({
+        type: 'liveKitCallStatus',
+        status: 'left',
+      });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      this.webview?.postMessage({
+        type: 'liveKitCallStatus',
+        status: 'error',
+        error: `Failed to stop call server: ${detail}`,
+      });
+    }
+  }
+
   dispose() {
+    this.chatSubscription?.dispose();
+    this.chatSubscription = null;
+    this.callSignalSubscription?.dispose();
+    this.callSignalSubscription = null;
+    this.roomSnapshotSubscription?.dispose();
+    this.roomSnapshotSubscription = null;
+    this.roomEventSubscription?.dispose();
+    this.roomEventSubscription = null;
     this.layoutWatcher?.dispose();
     this.layoutWatcher = null;
     for (const id of [...this.agents.keys()]) {
@@ -1085,6 +1534,10 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
       clearInterval(this.staleCheckTimer);
       this.staleCheckTimer = null;
     }
+    this.speechBridgeRuntime?.dispose();
+    this.speechBridgeRuntime = null;
+    void stopCallServer();
+    this.roomClient.dispose();
   }
 }
 

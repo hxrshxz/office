@@ -20,6 +20,28 @@ import {
 import { cancelPermissionTimer, cancelWaitingTimer } from './timerManager.js';
 import type { AgentState, PersistedAgent } from './types.js';
 
+export function buildCollabAgentSnapshots(agents: Map<number, AgentState>) {
+  return [...agents.values()]
+    .map((agent) => ({
+      id: agent.id,
+      runtimeId: agent.runtimeId,
+      status: agent.status,
+      statusDetail: agent.statusDetail,
+      isExternal: agent.isExternal,
+      isWaiting: agent.isWaiting,
+      permissionSent: agent.permissionSent,
+      folderName: agent.folderName,
+      activeToolIds: [...agent.activeToolIds].sort(),
+      activeSubagentToolIds: Object.fromEntries(
+        [...agent.activeSubagentToolIds.entries()].map(([parentToolId, toolIds]) => [
+          parentToolId,
+          [...toolIds].sort(),
+        ]),
+      ),
+    }))
+    .sort((left, right) => left.id - right.id);
+}
+
 export function getProjectDirPath(cwd?: string): string {
   return getProjectDirPathForRuntime(getTranscriptRuntimeAdapter().id, cwd);
 }
@@ -696,14 +718,12 @@ export function sendCurrentAgentStatuses(
         });
       }
     }
-    if (agent.status !== 'active') {
-      webview.postMessage({
-        type: 'agentStatus',
-        id: agentId,
-        status: agent.status,
-        detail: agent.statusDetail,
-      });
-    }
+    webview.postMessage({
+      type: 'agentStatus',
+      id: agentId,
+      status: agent.status,
+      detail: agent.statusDetail,
+    });
   }
 }
 

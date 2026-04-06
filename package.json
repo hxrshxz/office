@@ -77,26 +77,28 @@
   },
   "scripts": {
     "vscode:prepublish": "npm run package",
-    "build:webview": "cd webview-ui && npm run build",
-    "compile": "npm run check-types && npm run lint && node esbuild.js && npm run build:webview",
+    "setup": "npm install --prefix call-ui && npm install --prefix webview-ui",
+    "build:webview": "npm --prefix webview-ui run build",
+    "build:call-ui": "npm --prefix call-ui run build",
+    "compile": "npm run check-types && npm run lint && npm run build:call-ui && node esbuild.js && npm run build:webview",
     "build": "npm run compile",
     "watch": "npm-run-all -p watch:*",
     "watch:esbuild": "node esbuild.js --watch",
     "watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
-    "package": "npm run check-types && npm run lint && node esbuild.js --production && npm run build:webview",
+    "package": "npm run check-types && npm run lint && npm run build:call-ui && node esbuild.js --production && npm run build:webview",
     "check-types": "tsc --noEmit",
     "prepare": "husky",
     "lint": "eslint src",
     "lint:fix": "eslint src --fix",
-    "lint:webview": "cd webview-ui && npm run lint",
-    "lint:webview:fix": "cd webview-ui && eslint . --fix",
+    "lint:webview": "npm --prefix webview-ui run lint",
+    "lint:webview:fix": "npm --prefix webview-ui exec eslint . --fix",
     "import-tileset": "tsx scripts/import-tileset-cli.ts",
     "format": "prettier --write \"src/**/*.ts\" \"webview-ui/src/**/*.{ts,tsx,css}\" \"*.{js,mjs}\" \"webview-ui/*.{js,ts}\"",
     "format:check": "prettier --check \"src/**/*.ts\" \"webview-ui/src/**/*.{ts,tsx,css}\" \"*.{js,mjs}\" \"webview-ui/*.{js,ts}\"",
     "e2e": "playwright test --config e2e/playwright.config.ts",
     "e2e:debug": "playwright test --config e2e/playwright.config.ts --debug",
     "e2e:live-opencode": "playwright test --config e2e/playwright.config.ts e2e/tests/live-opencode-smoke.spec.ts --workers=1",
-    "test:webview": "cd webview-ui && npm test",
+    "test:webview": "npm --prefix webview-ui test",
     "rc:check": "node --import tsx src/runtimeAdapter.test.ts && node --import tsx src/openCodeSession.test.ts && node --import tsx src/agentManager.test.ts && node --import tsx src/PixelAgentsViewProvider.test.ts && node --import tsx src/openCodeActivitySource.test.ts && node --import tsx src/extension.test.ts && npm run lint:webview && npm run test:webview && npm run build",
     "release-check": "npm run rc:check && node -e \"const { spawnSync } = require('node:child_process'); const env = 'PIXEL_E2E_LIVE_OPENCODE'; if (process.env[env] !== '1') { console.error('release-check requires ' + env + '=1 so the live OpenCode smoke actually runs.'); process.exit(1); } const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm'; const result = spawnSync(npmCmd, ['run', 'e2e:live-opencode'], { stdio: 'inherit' }); process.exit(result.status ?? 1);\""
   },
@@ -125,5 +127,8 @@
     "webview-ui/src/**/*.{ts,tsx}": "eslint --fix",
     "*.{ts,tsx,js,mjs,css,json,md}": "prettier --write",
     "webview-ui/**/*.{ts,tsx,js,css,json}": "prettier --write"
+  },
+  "dependencies": {
+    "livekit-server-sdk": "^2.15.0"
   }
 }

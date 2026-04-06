@@ -40,6 +40,12 @@ interface MockMessageStep {
   data: unknown;
 }
 
+declare global {
+  interface Window {
+    __PIXEL_AGENTS_TEST_ACTIVITY_PLAN__?: MockMessageStep[];
+  }
+}
+
 // ── Module-level state ─────────────────────────────────────────────────────────
 
 let mockPayload: MockPayload | null = null;
@@ -262,6 +268,9 @@ export function buildBrowserMockMessagePlan(payload: MockPayload): MockMessageSt
   const { characters, floorSprites, wallSets, furnitureCatalog, furnitureSprites, layout } =
     payload;
 
+  const testActivityPlan =
+    typeof window === 'undefined' ? undefined : window.__PIXEL_AGENTS_TEST_ACTIVITY_PLAN__;
+
   return [
     { delayMs: 0, data: { type: 'characterSpritesLoaded', characters } },
     { delayMs: 0, data: { type: 'floorTilesLoaded', sprites: floorSprites } },
@@ -281,17 +290,19 @@ export function buildBrowserMockMessagePlan(payload: MockPayload): MockMessageSt
         alwaysShowLabels: true,
       },
     },
-    { delayMs: 0, data: { type: 'agentCreated', id: 1, folderName: 'Demo Agent' } },
-    {
-      delayMs: 0,
-      data: {
-        type: 'agentToolStart',
-        id: 1,
-        toolId: 'demo-read-1',
-        toolName: 'Read',
-        status: 'Reading README.md',
+    ...(testActivityPlan ?? [
+      { delayMs: 0, data: { type: 'agentCreated', id: 1, folderName: 'Demo Agent' } },
+      {
+        delayMs: 0,
+        data: {
+          type: 'agentToolStart',
+          id: 1,
+          toolId: 'demo-read-1',
+          toolName: 'Read',
+          status: 'Reading README.md',
+        },
       },
-    },
+    ]),
   ];
 }
 

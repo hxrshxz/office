@@ -25,6 +25,7 @@ interface DebugViewProps {
   agentTools: Record<number, ToolActivity[]>;
   agentStatuses: Record<number, string>;
   subagentTools: Record<number, Record<string, ToolActivity[]>>;
+  subagentMeta: Array<{ id: number; parentAgentId: number; parentToolId: string; label: string }>;
   onSelectAgent: (id: number) => void;
 }
 
@@ -117,6 +118,7 @@ export function DebugView({
   agentTools,
   agentStatuses,
   subagentTools,
+  subagentMeta,
   onSelectAgent,
 }: DebugViewProps) {
   const [diagnostics, setDiagnostics] = useState<Record<number, AgentDiagnostics>>({});
@@ -152,6 +154,7 @@ export function DebugView({
     const subs = subagentTools[id] || {};
     const status = agentStatuses[id];
     const hasActiveTools = tools.some((t) => !t.done);
+    const activityState = hasActiveTools ? 'running' : 'idle';
     const diag = diagnostics[id];
     return (
       <div
@@ -194,6 +197,12 @@ export function DebugView({
             ✕
           </button>
         </span>
+        <div
+          data-testid={`debug-agent-${id}-state`}
+          style={{ fontSize: '20px', opacity: 0.8, marginTop: 4 }}
+        >
+          State: {activityState}
+        </div>
         {(tools.length > 0 || status === 'waiting') && (
           <div
             style={{
@@ -209,6 +218,7 @@ export function DebugView({
                 <ToolLine tool={tool} />
                 {subs[tool.toolId] && subs[tool.toolId].length > 0 && (
                   <div
+                    data-testid={`debug-subagent-group-${tool.toolId}`}
                     style={{
                       borderLeft: '2px solid var(--vscode-widget-border, rgba(255,255,255,0.12))',
                       marginLeft: 3,
@@ -219,6 +229,24 @@ export function DebugView({
                       gap: 1,
                     }}
                   >
+                    {(() => {
+                      const meta = subagentMeta.find(
+                        (sub) => sub.parentAgentId === id && sub.parentToolId === tool.toolId,
+                      );
+                      if (!meta) return null;
+                      const subHasActiveTools = subs[tool.toolId].some((subTool) => !subTool.done);
+                      return (
+                        <div data-testid={`debug-subagent-${meta.id}`}>
+                          <div style={{ fontSize: '20px', opacity: 0.8 }}>Subagent #{meta.id}</div>
+                          <div
+                            data-testid={`debug-subagent-${meta.id}-state`}
+                            style={{ fontSize: '18px', opacity: 0.75 }}
+                          >
+                            State: {subHasActiveTools ? 'running' : 'idle'}
+                          </div>
+                        </div>
+                      );
+                    })()}
                     {renderSubagentTools(subs[tool.toolId])}
                   </div>
                 )}

@@ -1,5 +1,9 @@
 import type * as vscode from 'vscode';
 
+import type { CallScope } from './call/types.js';
+import type { CollabRoomRole } from './collab/types.js';
+import type { SpeechBridgeBootstrapState } from './speech/types.js';
+
 export interface AgentState {
   id: number;
   runtimeId: string;
@@ -139,6 +143,58 @@ export interface OpenCodeActivityTransport {
     onError?: (error?: Error) => void,
     onComplete?: () => void,
   ): Promise<OpenCodeActivitySubscription | null>;
+}
+
+export interface SettingsLoadedMessage {
+  type: 'settingsLoaded';
+  soundEnabled?: boolean;
+  lastSeenVersion?: string;
+  extensionVersion?: string;
+  watchAllSessions?: boolean;
+  alwaysShowLabels?: boolean;
+  subagentDisplay?: string;
+  externalAssetDirectories?: string[];
+  speechBridge?: SpeechBridgeBootstrapState;
+  capabilities?: {
+    collab?: {
+      rooms?: boolean;
+      chat?: boolean;
+      call?: boolean;
+    };
+  };
+}
+
+export interface CollabRoomStateMessage {
+  type: 'collabRoomState';
+  roomId: string;
+  role: CollabRoomRole;
+}
+
+export interface CollabRoomSnapshotMessage {
+  type: 'collabRoomSnapshot';
+  roomId: string;
+  participants: Array<{ id: string; label: string; role: CollabRoomRole }>;
+  snapshot: Record<string, unknown>;
+}
+
+export interface CollabRoomEventMessage {
+  type: 'collabRoomEvent';
+  roomId: string;
+  event: OfficeEvent;
+}
+
+export interface CallStateMessage {
+  type: 'callState';
+  joined: boolean;
+  scope: CallScope;
+  roomId?: string;
+  muted: boolean;
+  deafened: boolean;
+}
+
+export interface CallUnavailableMessage {
+  type: 'callUnavailable';
+  reason: string;
 }
 
 export interface PersistedAgent {

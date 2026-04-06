@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { getBootstrapViewState } from './bootstrapState.js';
+import { useCallState } from './call/useCallState.js';
 import { toMajorMinor } from './changelogData.js';
+import { ChatPanel } from './chat/ChatPanel.js';
+import { applyChatMessage, createChatPanelState, reduceChatPanelState } from './chat/chatState.js';
+import { CollabPanel } from './collab/CollabPanel.js';
+import type { CollabMirroredAgent } from './collab/types.js';
+import { useCollabState } from './collab/useCollabState.js';
 import { BottomToolbar } from './components/BottomToolbar.js';
 import { ChangelogModal } from './components/ChangelogModal.js';
 import { DebugView } from './components/DebugView.js';
@@ -14,7 +20,7 @@ import {
 } from './constants.js';
 import { useEditorActions } from './hooks/useEditorActions.js';
 import { useEditorKeyboard } from './hooks/useEditorKeyboard.js';
-import { useExtensionMessages } from './hooks/useExtensionMessages.js';
+import { buildPromptDeliveryMessage, useExtensionMessages } from './hooks/useExtensionMessages.js';
 import { OfficeCanvas } from './office/components/OfficeCanvas.js';
 import { ToolOverlay } from './office/components/ToolOverlay.js';
 import { EditorState } from './office/editor/editorState.js';
@@ -23,6 +29,7 @@ import { OfficeState } from './office/engine/officeState.js';
 import { isRotatable } from './office/layout/furnitureCatalog.js';
 import { EditTool } from './office/types.js';
 import { isBrowserRuntime } from './runtime.js';
+import { createVoiceInputState, reduceVoiceInputState, VoicePromptBox } from './voice/index.js';
 import { vscode } from './vscodeApi.js';
 
 // Game state lives outside React — updated imperatively by message handlers
@@ -164,6 +171,9 @@ function App() {
     setWatchAllSessions,
     alwaysShowLabels,
     subagentDisplay,
+    voicePromptAvailable,
+    collabRoomRole,
+    collabState,
   } = useExtensionMessages(getOfficeState, editor.setLastSavedLayout, isEditDirty);
 
   // Show migration notice once layout reset is detected
@@ -233,6 +243,9 @@ function App() {
   // Inline input box state
   const [inputAgentId, setInputAgentId] = useState<number | null>(null);
   const [inputText, setInputText] = useState('');
+  const [voiceInputState, setVoiceInputState] = useState(createVoiceInputState);
+  const [chatPanelState, setChatPanelState] = useState(createChatPanelState);
+  const { inCall, error: callError, joinCall, leaveCall } = useCallState();
 
   const handleAgentRightClick = useCallback((agentId: number) => {
     const os = getOfficeState();
@@ -244,19 +257,126 @@ function App() {
 
   const handleSendInput = useCallback(() => {
     if (inputAgentId !== null && inputText.trim()) {
-      vscode.postMessage({ type: 'sendInput', id: inputAgentId, text: inputText.trim() });
+      vscode.postMessage(
+        buildPromptDeliveryMessage(inputAgentId, inputText.trim(), 'typed', collabRoomRole),
+      );
       setInputAgentId(null);
       setInputText('');
     }
-  }, [inputAgentId, inputText]);
+  }, [collabRoomRole, inputAgentId, inputText]);
 
   const handleCancelInput = useCallback(() => {
     setInputAgentId(null);
     setInputText('');
   }, []);
 
+  useEffect(() => {
+    const handler = (event: MessageEvent) => {
+      const message = event.data;
+      if (message?.type === 'speechBridgeTranscript') {
+        setVoiceInputState(
+          (prev) =>
+            reduceVoiceInputState(prev, {
+              type: 'transcriptReceived',
+              transcript: typeof message.transcript === 'string' ? message.transcript : '',
+            }).state,
+        );
+        return;
+      }
+      if (message?.type === 'speechBridgeError') {
+        setVoiceInputState(createVoiceInputState());
+      }
+    };
+    window.addEventListener('message', handler);
+    return () => window.removeEventListener('message', handler);
+  }, []);
+
+  const dispatchVoiceAction = useCallback(
+    (action: Parameters<typeof reduceVoiceInputState>[1]) => {
+      const result = reduceVoiceInputState(voiceInputState, action);
+      setVoiceInputState(result.state);
+      if (result.effect?.type === 'sendPrompt') {
+        vscode.postMessage(
+          buildPromptDeliveryMessage(
+            result.effect.message.id,
+            result.effect.message.text,
+            'voice',
+            collabRoomRole,
+          ),
+        );
+      }
+      if (result.effect?.type === 'requestTranscription') {
+        vscode.postMessage({ type: 'requestSpeechTranscription' });
+      }
+    },
+    [collabRoomRole, voiceInputState],
+  );
+
+  const handleRequestVoicePrompt = useCallback(() => {
+    dispatchVoiceAction({ type: 'startTranscription' });
+  }, [dispatchVoiceAction]);
+
+  const handleVoiceTranscriptChange = useCallback(
+    (transcript: string) => {
+      dispatchVoiceAction({ type: 'transcriptEdited', transcript });
+    },
+    [dispatchVoiceAction],
+  );
+
+  const handleVoiceCancel = useCallback(() => {
+    dispatchVoiceAction({ type: 'clearTranscript' });
+  }, [dispatchVoiceAction]);
+
+  const handleVoiceSend = useCallback(() => {
+    if (selectedAgent === null) {
+      return;
+    }
+    dispatchVoiceAction({ type: 'sendTranscript', agentId: selectedAgent });
+  }, [dispatchVoiceAction, selectedAgent]);
+
   const officeState = getOfficeState();
   const bootstrapViewState = getBootstrapViewState({ layoutReady, bootstrapError });
+  const localAgents: CollabMirroredAgent[] = agents.map((id) => {
+    const tools = agentTools[id] ?? [];
+    const status = agentStatuses[id];
+    return {
+      id,
+      runtimeId: 'opencode',
+      status: status === 'waiting' || status === 'error' ? status : 'active',
+      statusDetail: undefined,
+      isExternal: false,
+      isWaiting: status === 'waiting',
+      permissionSent: tools.some((tool) => tool.permissionWait === true),
+      folderName: officeState.characters.get(id)?.folderName,
+      activeToolIds: tools.filter((tool) => !tool.done).map((tool) => tool.toolId),
+      activeSubagentToolIds: {},
+    };
+  });
+  const collabPanel = useCollabState({
+    collabState,
+    localAgents,
+    onCreateRoom: () => {
+      vscode.postMessage({ type: 'collabCreateRoom' });
+    },
+    onJoinRoom: (roomId: string) => {
+      vscode.postMessage({ type: 'collabJoinRoom', roomId });
+    },
+  });
+  const sharedLayoutSummary = collabPanel.sharedLayout
+    ? `${collabPanel.sharedLayout.cols}x${collabPanel.sharedLayout.rows} shared office`
+    : null;
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      const message = event.data;
+      if (message?.type !== 'chatMessage') {
+        return;
+      }
+      setChatPanelState((prev) => applyChatMessage(prev, message));
+    };
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, []);
 
   // Force dependency on editorTickForKeyboard to propagate keyboard-triggered re-renders
   void editorTickForKeyboard;
@@ -411,6 +531,53 @@ function App() {
         onSubagentDisplayChange={(mode) => {
           vscode.postMessage({ type: 'setSubagentDisplay', mode });
         }}
+        collabAvailable={collabState.roomsAvailable}
+        collabOpen={collabPanel.isOpen}
+        onToggleCollab={collabPanel.toggleOpen}
+        chatAvailable={collabState.roomsAvailable}
+        chatOpen={chatPanelState.isOpen}
+        chatUnreadCount={chatPanelState.unreadCount}
+        onToggleChat={() => {
+          setChatPanelState((prev) =>
+            reduceChatPanelState(prev, { type: 'setOpen', isOpen: !prev.isOpen }),
+          );
+        }}
+        inCall={inCall}
+        callError={callError}
+        onJoinCall={joinCall}
+        onLeaveCall={leaveCall}
+      />
+
+      <ChatPanel
+        isOpen={chatPanelState.isOpen}
+        activeChannel={chatPanelState.activeChannel}
+        inRoom={collabState.roomId !== null}
+        messagesByChannel={chatPanelState.messagesByChannel}
+        onClose={() => {
+          setChatPanelState((prev) =>
+            reduceChatPanelState(prev, { type: 'setOpen', isOpen: false }),
+          );
+        }}
+        onChannelChange={(channel) => {
+          setChatPanelState((prev) => reduceChatPanelState(prev, { type: 'setChannel', channel }));
+        }}
+        onSendMessage={(channel, text) => {
+          vscode.postMessage({ type: 'sendChatMessage', channel, text });
+        }}
+      />
+
+      <CollabPanel
+        isOpen={collabPanel.isOpen}
+        inRoom={collabPanel.inRoom}
+        roomId={collabState.roomId}
+        role={collabState.role}
+        joinRoomId={collabPanel.joinRoomId}
+        participants={collabPanel.participants}
+        displayedAgents={collabPanel.displayedAgents}
+        sharedLayoutSummary={sharedLayoutSummary}
+        onJoinRoomIdChange={collabPanel.setJoinRoomId}
+        onCreateRoom={collabPanel.handleCreateRoom}
+        onJoinRoom={collabPanel.handleJoinRoom}
       />
 
       <VersionIndicator
@@ -497,6 +664,16 @@ function App() {
           subagentDisplay={subagentDisplay}
         />
       )}
+
+      <VoicePromptBox
+        state={voiceInputState}
+        selectedAgentId={selectedAgent}
+        enabled={voicePromptAvailable}
+        onRequestTranscription={handleRequestVoicePrompt}
+        onTranscriptChange={handleVoiceTranscriptChange}
+        onSend={handleVoiceSend}
+        onCancel={handleVoiceCancel}
+      />
 
       {/* Inline input box — double-click an agent to send a prompt */}
       {inputAgentId !== null &&
@@ -612,6 +789,7 @@ function App() {
           agentTools={agentTools}
           agentStatuses={agentStatuses}
           subagentTools={subagentTools}
+          subagentMeta={subagentMeta}
           onSelectAgent={handleSelectAgent}
         />
       )}

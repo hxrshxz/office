@@ -27,6 +27,27 @@ function copyAssets() {
 }
 
 /**
+ * Copy call-ui/dist/ to dist/call-ui/ so the extension can serve the companion page.
+ */
+function copyCallUi() {
+  const srcDir = path.join(__dirname, 'call-ui', 'dist');
+  const dstDir = path.join(__dirname, 'dist', 'call-ui');
+
+  if (fs.existsSync(srcDir)) {
+    // Remove existing dist/call-ui if present
+    if (fs.existsSync(dstDir)) {
+      fs.rmSync(dstDir, { recursive: true });
+    }
+
+    // Copy recursively
+    fs.cpSync(srcDir, dstDir, { recursive: true });
+    console.log('✓ Copied call-ui/dist/ → dist/call-ui/');
+  } else {
+    console.log('ℹ️  call-ui/dist/ not found (build call-ui first)');
+  }
+}
+
+/**
  * @type {import('esbuild').Plugin}
  */
 const esbuildProblemMatcherPlugin = {
@@ -70,6 +91,7 @@ async function main() {
     await ctx.dispose();
     // Copy assets after build
     copyAssets();
+    copyCallUi();
   }
 }
 

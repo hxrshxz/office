@@ -2,6 +2,14 @@ function quoteShellArg(value: string): string {
   return `"${value.replace(/(["\\$`])/g, '\\$1')}"`;
 }
 
+async function fetchJson(url: string, init?: RequestInit): Promise<unknown> {
+  const response = await fetch(url, init);
+  if (!response.ok) {
+    throw new Error(`OpenCode request failed: ${response.status} ${response.statusText}`);
+  }
+  return (await response.json()) as unknown;
+}
+
 export function buildOpenCodeAttachCommand(
   serverUrl: string,
   sessionId: string,
@@ -24,4 +32,18 @@ export function extractOpenCodeSessionId(payload: unknown): string {
   }
 
   throw new Error('OpenCode session id missing from response payload');
+}
+
+export async function sendOpenCodeSessionPrompt(
+  serverUrl: string,
+  sessionId: string,
+  prompt: string,
+): Promise<void> {
+  await fetchJson(`${serverUrl}/session/${sessionId}/message`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      parts: [{ type: 'text', text: prompt }],
+    }),
+  });
 }

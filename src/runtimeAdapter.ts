@@ -37,6 +37,8 @@ export interface RuntimeAdapter {
   reopenSessionCommand?(cwd: string, sessionId: string, serverUrl?: string): string;
 }
 
+export type PromptDeliveryMode = 'terminal' | 'opencode' | 'unsupported';
+
 export async function resolveRestoreSession(
   runtimeId: string,
   cwd: string,
@@ -312,4 +314,17 @@ export function getRuntimeAdapterById(runtimeId?: string): RuntimeAdapter {
   return runtimeId === openCodeRuntimeAdapter.id
     ? openCodeRuntimeAdapter
     : claudeCodeRuntimeAdapter;
+}
+
+export function getPromptDeliveryMode(
+  runtimeId: string | undefined,
+  hasTerminal: boolean,
+): PromptDeliveryMode {
+  if (hasTerminal) {
+    return 'terminal';
+  }
+  if (runtimeId === openCodeRuntimeAdapter.id) {
+    return 'opencode';
+  }
+  return 'unsupported';
 }

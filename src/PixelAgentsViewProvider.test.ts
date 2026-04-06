@@ -135,6 +135,7 @@ function createPresenceFirstOpenCodeAgent(id: number): AgentState {
 
 async function run(name: string, fn: () => Promise<void>): Promise<void> {
   try {
+    console.log(`START ${name}`);
     await fn();
     console.log(`PASS ${name}`);
   } catch (error) {
@@ -164,8 +165,17 @@ async function main(): Promise<void> {
     folderPath?: string;
     bypassPermissions?: boolean;
   }> = [];
+  const deliveredPrompts: Array<{
+    runtimeId: string;
+    hasTerminal: boolean;
+    prompt: string;
+    source: string;
+    sessionId?: string;
+    serverUrl?: string;
+  }> = [];
   const getProjectDirPathCalls: string[] = [];
   const openedExternalPaths: string[] = [];
+  let openExternalResult = true;
   const warningMessages: string[] = [];
   const errorMessages: string[] = [];
   const openCodeSubscribeCalls: Array<{ serverUrl: string; sessionId: string }> = [];
@@ -174,7 +184,17 @@ async function main(): Promise<void> {
   let launchRuntimeTerminalError: Error | null = null;
   let restoreAgentFactory: (id: number) => AgentState = createAgent;
   let openDialogResult: Array<{ fsPath: string }> | undefined;
-  let persistedConfig = { externalAssetDirectories: [] as string[] };
+  let persistedConfig = {
+    externalAssetDirectories: [] as string[],
+    speech: undefined as
+      | {
+          enabled?: boolean;
+          bridgeUrl?: string;
+          launchCommand?: string;
+          autoConnect?: boolean;
+        }
+      | undefined,
+  };
   let loadDefaultLayoutImpl: (assetsRoot: string) => Record<string, unknown> | null = () => null;
   let loadCharacterSpritesImpl: () => Promise<LoadedCharacterSpritesStub | null> = async () => null;
   let loadFloorTilesImpl: () => Promise<LoadedFloorTilesStub | null> = async () => null;
@@ -183,6 +203,16 @@ async function main(): Promise<void> {
   ) => Promise<LoadedAssetsStub | null> = async () => null;
   let loadWallTilesImpl: () => Promise<LoadedWallTilesStub | null> = async () => null;
   let sendAssetsToWebviewCalls: LoadedAssetsStub[] = [];
+  let speechBridgeTranscript = 'Bridge transcript';
+  let speechBridgeError: Error | null = null;
+  let liveKitGenerateTokenError: Error | null = null;
+  let liveKitJoinRequests: Array<{
+    roomName: string;
+    participantIdentity: string;
+    participantName?: string;
+  }> = [];
+  let liveKitServerStartCalls = 0;
+  let liveKitServerStopCalls = 0;
   let sendExistingAgentsImpl: (agents: Map<number, AgentState>) => void = (agents) => {
     existingAgentSnapshots.push([...agents.keys()].sort((a, b) => a - b));
   };
@@ -196,6 +226,9 @@ async function main(): Promise<void> {
           },
           file(fsPath: string) {
             return { fsPath };
+          },
+          parse(value: string) {
+            return { fsPath: value };
           },
         },
         window: {
@@ -216,7 +249,7 @@ async function main(): Promise<void> {
         env: {
           openExternal: async (uri: { fsPath: string }) => {
             openedExternalPaths.push(uri.fsPath);
-            return true;
+            return openExternalResult;
           },
         },
         workspace: {
@@ -227,6 +260,27 @@ async function main(): Promise<void> {
 
     if (request === './agentManager.js') {
       return {
+        buildCollabAgentSnapshots(agents: Map<number, AgentState>) {
+          return [...agents.values()]
+            .map((agent) => ({
+              id: agent.id,
+              runtimeId: agent.runtimeId,
+              status: agent.status,
+              statusDetail: agent.statusDetail,
+              isExternal: agent.isExternal,
+              isWaiting: agent.isWaiting,
+              permissionSent: agent.permissionSent,
+              folderName: agent.folderName,
+              activeToolIds: [...agent.activeToolIds].sort(),
+              activeSubagentToolIds: Object.fromEntries(
+                [...agent.activeSubagentToolIds.entries()].map(([parentToolId, toolIds]) => [
+                  parentToolId,
+                  [...toolIds].sort(),
+                ]),
+              ),
+            }))
+            .sort((left, right) => left.id - right.id);
+        },
         getProjectDirPath(folderPath?: string) {
           getProjectDirPathCalls.push(folderPath ?? '__default__');
           return folderPath
@@ -334,12 +388,139 @@ async function main(): Promise<void> {
         readConfig() {
           return {
             externalAssetDirectories: [...persistedConfig.externalAssetDirectories],
+            ...(persistedConfig.speech ? { speech: { ...persistedConfig.speech } } : {}),
           };
         },
-        writeConfig: (config: { externalAssetDirectories: string[] }) => {
+        writeConfig: (config: {
+          externalAssetDirectories: string[];
+          speech?: {
+            enabled?: boolean;
+            bridgeUrl?: string;
+            launchCommand?: string;
+            autoConnect?: boolean;
+          };
+        }) => {
           persistedConfig = {
             externalAssetDirectories: [...config.externalAssetDirectories],
+            speech: config.speech ? { ...config.speech } : undefined,
           };
+        },
+      };
+    }
+
+    if (request === './speech/index.js') {
+      return {
+        DEFAULT_HANDY_BRIDGE_URL: 'http://127.0.0.1:4100',
+        HandyBridgeClient: class {
+          constructor(_bridgeUrl: string) {}
+
+          async transcribeOnce(): Promise<string> {
+            if (speechBridgeError) {
+              throw speechBridgeError;
+            }
+            return speechBridgeTranscript;
+          }
+        },
+        HandyBridgeRuntime: class {
+          constructor(
+            private readonly config: {
+              enabled?: boolean;
+              bridgeUrl?: string;
+              launchCommand?: string;
+              autoConnect?: boolean;
+            },
+          ) {}
+
+          async getBootstrapState(): Promise<Record<string, unknown>> {
+            const resolvedBridgeUrl =
+              this.config.bridgeUrl ??
+              (this.config.launchCommand ? 'http://127.0.0.1:4100' : undefined);
+            return {
+              configured: Boolean(resolvedBridgeUrl || this.config.launchCommand),
+              enabled: this.config.enabled === true,
+              autoConnect: this.config.autoConnect === true,
+              ...(this.config.bridgeUrl ? { bridgeUrl: this.config.bridgeUrl } : {}),
+              launchCommand: this.config.launchCommand,
+              resolvedBridgeUrl,
+              status: resolvedBridgeUrl ? 'configured' : 'notConfigured',
+              launched: false,
+            };
+          }
+
+          async ensureReady(): Promise<{ transcribeOnce(): Promise<string> }> {
+            const resolvedBridgeUrl =
+              this.config.bridgeUrl ??
+              (this.config.launchCommand ? 'http://127.0.0.1:4100' : undefined);
+            if (!resolvedBridgeUrl || this.config.enabled !== true) {
+              throw new Error('Speech bridge is not ready.');
+            }
+            return {
+              async transcribeOnce(): Promise<string> {
+                if (speechBridgeError) {
+                  throw speechBridgeError;
+                }
+                return speechBridgeTranscript;
+              },
+            };
+          }
+
+          dispose(): void {}
+        },
+        getSpeechBridgeConfigState(config?: {
+          speech?: {
+            enabled?: boolean;
+            bridgeUrl?: string;
+            launchCommand?: string;
+            autoConnect?: boolean;
+          };
+        }) {
+          const bridgeUrl = config?.speech?.bridgeUrl?.trim();
+          const launchCommand = config?.speech?.launchCommand?.trim();
+          return {
+            configured: Boolean(bridgeUrl || launchCommand),
+            enabled: config?.speech?.enabled === true,
+            autoConnect: config?.speech?.autoConnect === true,
+            bridgeUrl: bridgeUrl && bridgeUrl.length > 0 ? bridgeUrl : undefined,
+            launchCommand: launchCommand && launchCommand.length > 0 ? launchCommand : undefined,
+          };
+        },
+      };
+    }
+
+    if (request === './livekit/tokenService.js') {
+      return {
+        generateToken: async (request: {
+          roomName: string;
+          participantIdentity: string;
+          participantName?: string;
+        }) => {
+          if (liveKitGenerateTokenError) {
+            throw liveKitGenerateTokenError;
+          }
+          if (!request.roomName || !request.participantIdentity) {
+            throw new Error('roomName and participantIdentity are required');
+          }
+          liveKitJoinRequests.push(request);
+          return {
+            token: 'livekit-token',
+            serverUrl: 'wss://livekit.test',
+            roomName: request.roomName,
+          };
+        },
+      };
+    }
+
+    if (request === './livekit/callServer.js') {
+      return {
+        startCallServer: async () => {
+          liveKitServerStartCalls += 1;
+          return {
+            port: 4545,
+            url: 'http://127.0.0.1:4545',
+          };
+        },
+        stopCallServer: async () => {
+          liveKitServerStopCalls += 1;
         },
       };
     }
@@ -359,6 +540,46 @@ async function main(): Promise<void> {
         readLayoutFromFile: () => null,
         watchLayoutFile: () => ({ dispose() {} }),
         writeLayoutToFile: () => {},
+      };
+    }
+
+    if (request === './promptDelivery.js') {
+      return {
+        async deliverPromptToAgent(
+          agent: AgentState,
+          prompt: string,
+          source: 'typed' | 'voice' | 'remote-user',
+        ) {
+          deliveredPrompts.push({
+            runtimeId: agent.runtimeId,
+            hasTerminal: !!agent.terminalRef,
+            prompt,
+            source,
+            sessionId: agent.openCodeSessionId,
+            serverUrl: agent.openCodeServerUrl,
+          });
+
+          if (agent.terminalRef) {
+            if (source !== 'remote-user') {
+              agent.terminalRef.show();
+            }
+            agent.terminalRef.sendText(prompt);
+            return;
+          }
+
+          const response = await fetch(
+            `${agent.openCodeServerUrl}/session/${agent.openCodeSessionId}/message`,
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ parts: [{ type: 'text', text: prompt }] }),
+            },
+          );
+
+          if (!response.ok) {
+            throw new Error(`OpenCode request failed: ${response.status} ${response.statusText}`);
+          }
+        },
       };
     }
 
@@ -639,6 +860,7 @@ async function main(): Promise<void> {
     await run('routes openAgent through the OpenCode runtime path', async () => {
       launchNewTerminalCalls.length = 0;
       launchRuntimeTerminalCalls.length = 0;
+      deliveredPrompts.length = 0;
       launchRuntimeTerminalError = null;
       warningMessages.length = 0;
       errorMessages.length = 0;
@@ -672,6 +894,758 @@ async function main(): Promise<void> {
           bypassPermissions: true,
         },
       ]);
+    });
+
+    await run(
+      'delivers typed prompts to terminal-backed agents through the unified seam',
+      async () => {
+        deliveredPrompts.length = 0;
+
+        const { webview, emit } = createWebview();
+        const provider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+
+        provider.resolveWebviewView({ webview } as any);
+
+        const shownTexts: string[] = [];
+        const terminalAgent = createAgent(40);
+        terminalAgent.runtimeId = 'claude-code';
+        terminalAgent.terminalRef = {
+          show() {
+            shownTexts.push('show');
+          },
+          sendText(text: string) {
+            shownTexts.push(text);
+          },
+        } as AgentState['terminalRef'];
+        provider.agents.set(40, terminalAgent);
+
+        await emit({ type: 'sendInput', id: 40, text: 'terminal prompt' });
+
+        assert.deepEqual(deliveredPrompts, [
+          {
+            runtimeId: 'claude-code',
+            hasTerminal: true,
+            prompt: 'terminal prompt',
+            source: 'typed',
+            sessionId: 'session-1',
+            serverUrl: 'http://127.0.0.1:4096',
+          },
+        ]);
+        assert.deepEqual(shownTexts, ['show', 'terminal prompt']);
+
+        provider.dispose();
+      },
+    );
+
+    await run(
+      'delivers prompts to OpenCode agents through the session message endpoint',
+      async () => {
+        deliveredPrompts.length = 0;
+        const fetchCalls: Array<{ url: string; method: string | undefined; body: string }> = [];
+        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          fetchCalls.push({
+            url,
+            method: init?.method,
+            body: typeof init?.body === 'string' ? init.body : '',
+          });
+          return {
+            ok: true,
+            status: 200,
+            statusText: 'OK',
+            async json() {
+              return {};
+            },
+          } as Response;
+        }) as typeof fetch;
+
+        const { webview, emit } = createWebview();
+        const provider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+
+        provider.resolveWebviewView({ webview } as any);
+
+        const openCodeAgent = createPresenceFirstOpenCodeAgent(41);
+        provider.agents.set(41, openCodeAgent);
+
+        await emit({ type: 'sendInput', id: 41, text: 'remote prompt' });
+
+        assert.deepEqual(deliveredPrompts, [
+          {
+            runtimeId: 'opencode',
+            hasTerminal: false,
+            prompt: 'remote prompt',
+            source: 'typed',
+            sessionId: 'session-1',
+            serverUrl: 'http://127.0.0.1:4096',
+          },
+        ]);
+        assert.deepEqual(fetchCalls, [
+          {
+            url: 'http://127.0.0.1:4096/session/session-1/message',
+            method: 'POST',
+            body: JSON.stringify({ parts: [{ type: 'text', text: 'remote prompt' }] }),
+          },
+        ]);
+
+        provider.dispose();
+        globalThis.fetch = originalFetch;
+      },
+    );
+
+    await run('passes voice-origin prompts through the shared delivery seam', async () => {
+      deliveredPrompts.length = 0;
+
+      const { webview, emit } = createWebview();
+      const provider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+
+      provider.resolveWebviewView({ webview } as any);
+
+      const openCodeAgent = createPresenceFirstOpenCodeAgent(42);
+      provider.agents.set(42, openCodeAgent);
+
+      await emit({ type: 'sendInput', id: 42, text: 'voice prompt', source: 'voice' });
+
+      assert.deepEqual(deliveredPrompts, [
+        {
+          runtimeId: 'opencode',
+          hasTerminal: false,
+          prompt: 'voice prompt',
+          source: 'voice',
+          sessionId: 'session-1',
+          serverUrl: 'http://127.0.0.1:4096',
+        },
+      ]);
+
+      provider.dispose();
+    });
+
+    await run('creates an in-process collab room and publishes the current snapshot', async () => {
+      const { webview, emit } = createWebview();
+      const provider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+
+      provider.resolveWebviewView({ webview } as any);
+      provider.agents.set(70, createAgent(70));
+
+      await emit({ type: 'collabCreateRoom' });
+
+      assert.ok(
+        webview.postedMessages.some(
+          (message) =>
+            message.type === 'collabRoomState' &&
+            message.roomId === 'room-host' &&
+            message.role === 'host',
+        ),
+      );
+      assert.ok(
+        webview.postedMessages.some(
+          (message) =>
+            message.type === 'collabRoomSnapshot' &&
+            message.roomId === 'room-host' &&
+            Array.isArray(message.participants),
+        ),
+      );
+
+      provider.dispose();
+    });
+
+    await run('joins an in-process collab room as a guest', async () => {
+      const { webview, emit } = createWebview();
+      const provider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+
+      provider.resolveWebviewView({ webview } as any);
+
+      await emit({ type: 'collabJoinRoom', roomId: 'room-host' });
+
+      assert.ok(
+        webview.postedMessages.some(
+          (message) =>
+            message.type === 'collabRoomState' &&
+            message.roomId === 'room-host' &&
+            message.role === 'guest',
+        ),
+      );
+      assert.ok(
+        webview.postedMessages.some(
+          (message) =>
+            message.type === 'collabRoomSnapshot' &&
+            message.roomId === 'room-host' &&
+            Array.isArray(message.participants) &&
+            typeof message.snapshot === 'object' &&
+            message.snapshot !== null,
+        ),
+      );
+
+      provider.dispose();
+    });
+
+    await run(
+      'forwards room snapshot and event messages to the webview on guest join',
+      async () => {
+        console.log('STEP host createWebview');
+        const hostWebview = createWebview();
+        console.log('STEP host provider construct');
+        const hostProvider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+        console.log('STEP host resolve');
+        hostProvider.resolveWebviewView({ webview: hostWebview.webview } as any);
+        console.log('STEP host set agent');
+        hostProvider.agents.set(88, createPresenceFirstOpenCodeAgent(88));
+        console.log('STEP host create room emit');
+        await hostWebview.emit({ type: 'collabCreateRoom' });
+
+        console.log('STEP guest createWebview');
+        const { webview, emit } = createWebview();
+        console.log('STEP guest provider construct');
+        const provider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+
+        console.log('STEP guest resolve');
+        provider.resolveWebviewView({ webview } as any);
+
+        console.log('STEP guest join room emit');
+        await emit({ type: 'collabJoinRoom', roomId: 'room-host' });
+        console.log('STEP host post agentStatus via wrapped webview');
+        await (
+          hostProvider as unknown as {
+            roomAwareWebview?: { postMessage(message: Message): Promise<boolean> };
+          }
+        ).roomAwareWebview?.postMessage({
+          type: 'agentStatus',
+          id: 88,
+          status: 'waiting',
+        });
+        console.log('STEP assertions');
+
+        assert.ok(
+          webview.postedMessages.some(
+            (message) =>
+              message.type === 'collabRoomSnapshot' &&
+              message.roomId === 'room-host' &&
+              Array.isArray(message.participants) &&
+              typeof message.snapshot === 'object' &&
+              message.snapshot !== null,
+          ),
+        );
+        console.log('STEP snapshot assertion passed');
+        assert.ok(
+          webview.postedMessages.some(
+            (message) =>
+              message.type === 'collabRoomEvent' &&
+              message.roomId === 'room-host' &&
+              JSON.stringify(message.event) ===
+                JSON.stringify({ type: 'agentStatus', id: 88, status: 'waiting' }),
+          ),
+        );
+        console.log('STEP event assertion passed');
+
+        console.log('STEP guest dispose');
+        provider.dispose();
+        console.log('STEP host dispose');
+        hostProvider.dispose();
+        console.log('STEP disposes complete');
+      },
+    );
+
+    await run(
+      'host collab bootstrap is delivered through the room snapshot subscription path',
+      async () => {
+        const { webview, emit } = createWebview();
+        const provider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+
+        provider.resolveWebviewView({ webview } as any);
+        provider.agents.set(89, createPresenceFirstOpenCodeAgent(89));
+
+        await emit({ type: 'collabCreateRoom' });
+
+        const roomSnapshots = webview.postedMessages.filter(
+          (message) => message.type === 'collabRoomSnapshot',
+        );
+        assert.equal(roomSnapshots.length, 1);
+        assert.deepEqual(roomSnapshots[0], {
+          type: 'collabRoomSnapshot',
+          roomId: 'room-host',
+          participants: [{ id: 'host-user', label: 'Host User', role: 'host' }],
+          snapshot: {
+            agents: [
+              {
+                id: 89,
+                runtimeId: 'opencode',
+                status: 'active',
+                statusDetail: undefined,
+                isExternal: false,
+                isWaiting: false,
+                permissionSent: false,
+                folderName: undefined,
+                activeToolIds: [],
+                activeSubagentToolIds: {},
+              },
+            ],
+            layout: null,
+          },
+        });
+
+        provider.dispose();
+      },
+    );
+
+    await run('does not advertise remote collab without a backend transport', async () => {
+      const { webview, emit } = createWebview();
+      const provider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+
+      provider.resolveWebviewView({ webview } as any);
+
+      await emit({ type: 'webviewReady' });
+
+      const settingsLoaded = webview.postedMessages.find(
+        (message) => message.type === 'settingsLoaded',
+      );
+      assert.deepEqual(settingsLoaded?.capabilities, {
+        collab: {
+          rooms: false,
+          chat: false,
+          call: false,
+        },
+      });
+
+      provider.dispose();
+    });
+
+    await run('forwards guest shared prompts to the host room agent path', async () => {
+      deliveredPrompts.length = 0;
+
+      const hostWebview = createWebview();
+      const hostProvider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+      hostProvider.resolveWebviewView({ webview: hostWebview.webview } as any);
+      hostProvider.agents.set(71, createPresenceFirstOpenCodeAgent(71));
+      await hostWebview.emit({ type: 'collabCreateRoom' });
+
+      const guestWebview = createWebview();
+      const guestProvider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+      guestProvider.resolveWebviewView({ webview: guestWebview.webview } as any);
+      await guestWebview.emit({ type: 'collabJoinRoom', roomId: 'room-host' });
+      await guestWebview.emit({
+        type: 'sendInput',
+        id: 71,
+        text: 'shared prompt',
+        source: 'typed',
+        viaCollabHost: true,
+      });
+
+      assert.deepEqual(deliveredPrompts, [
+        {
+          runtimeId: 'opencode',
+          hasTerminal: false,
+          prompt: 'shared prompt',
+          source: 'remote-user',
+          sessionId: 'session-1',
+          serverUrl: 'http://127.0.0.1:4096',
+        },
+      ]);
+
+      guestProvider.dispose();
+      hostProvider.dispose();
+    });
+
+    await run('relays room chat messages between collab participants', async () => {
+      const hostWebview = createWebview();
+      const hostProvider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+      hostProvider.resolveWebviewView({ webview: hostWebview.webview } as any);
+      await hostWebview.emit({ type: 'collabCreateRoom' });
+
+      const guestWebview = createWebview();
+      const guestProvider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+      guestProvider.resolveWebviewView({ webview: guestWebview.webview } as any);
+      await guestWebview.emit({ type: 'collabJoinRoom', roomId: 'room-host' });
+
+      await guestWebview.emit({ type: 'sendChatMessage', channel: 'room', text: 'hello room' });
+
+      assert.ok(
+        hostWebview.webview.postedMessages.some(
+          (message) =>
+            message.type === 'chatMessage' &&
+            message.channel === 'room' &&
+            message.roomId === 'room-host' &&
+            message.text === 'hello room',
+        ),
+      );
+
+      guestProvider.dispose();
+      hostProvider.dispose();
+    });
+
+    await run('publishes room call state changes and signals in-process', async () => {
+      const hostWebview = createWebview();
+      const hostProvider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+      hostProvider.resolveWebviewView({ webview: hostWebview.webview } as any);
+      await hostWebview.emit({ type: 'collabCreateRoom' });
+      await hostWebview.emit({ type: 'callJoin', scope: 'room' });
+
+      const guestWebview = createWebview();
+      const guestProvider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+      guestProvider.resolveWebviewView({ webview: guestWebview.webview } as any);
+      await guestWebview.emit({ type: 'collabJoinRoom', roomId: 'room-host' });
+      await guestWebview.emit({ type: 'callJoin', scope: 'room' });
+      await guestWebview.emit({
+        type: 'callSignal',
+        scope: 'room',
+        payload: { type: 'offer', sdp: 'fake-offer' },
+      });
+
+      assert.ok(
+        hostWebview.webview.postedMessages.some(
+          (message) =>
+            message.type === 'callState' &&
+            message.joined === true &&
+            message.scope === 'room' &&
+            message.roomId === 'room-host',
+        ),
+      );
+      assert.ok(
+        hostWebview.webview.postedMessages.some(
+          (message) =>
+            message.type === 'callSignal' &&
+            message.scope === 'room' &&
+            message.roomId === 'room-host' &&
+            JSON.stringify(message.payload) ===
+              JSON.stringify({ type: 'offer', sdp: 'fake-offer' }),
+        ),
+      );
+
+      await guestWebview.emit({ type: 'callLeave' });
+
+      assert.ok(
+        guestWebview.webview.postedMessages.some(
+          (message) =>
+            message.type === 'callState' &&
+            message.joined === false &&
+            message.scope === 'room' &&
+            message.roomId === 'room-host',
+        ),
+      );
+
+      guestProvider.dispose();
+      hostProvider.dispose();
+    });
+
+    await run(
+      'accepts the toolbar LiveKit join request without explicit room metadata',
+      async () => {
+        liveKitGenerateTokenError = null;
+        liveKitJoinRequests = [];
+        liveKitServerStartCalls = 0;
+        liveKitServerStopCalls = 0;
+        openedExternalPaths.length = 0;
+        openExternalResult = true;
+
+        const { webview, emit } = createWebview();
+        const provider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+
+        provider.resolveWebviewView({ webview } as any);
+
+        await emit({ type: 'joinLiveKitCall' });
+
+        assert.equal(liveKitJoinRequests.length, 1);
+        assert.equal(typeof liveKitJoinRequests[0]?.roomName, 'string');
+        assert.ok((liveKitJoinRequests[0]?.roomName ?? '').length > 0);
+        assert.equal(typeof liveKitJoinRequests[0]?.participantIdentity, 'string');
+        assert.ok((liveKitJoinRequests[0]?.participantIdentity ?? '').length > 0);
+        assert.equal(liveKitServerStartCalls, 1);
+        assert.deepEqual(openedExternalPaths, [
+          `http://127.0.0.1:4545?token=livekit-token&serverUrl=${encodeURIComponent('wss://livekit.test')}&roomName=${encodeURIComponent(liveKitJoinRequests[0]!.roomName)}`,
+        ]);
+        assert.ok(
+          webview.postedMessages.some(
+            (message) =>
+              message.type === 'liveKitCallStatus' &&
+              message.status === 'joined' &&
+              message.roomName === liveKitJoinRequests[0]?.roomName,
+          ),
+        );
+
+        await emit({ type: 'leaveLiveKitCall' });
+
+        assert.equal(liveKitServerStopCalls, 1);
+        assert.ok(
+          webview.postedMessages.some(
+            (message) => message.type === 'liveKitCallStatus' && message.status === 'left',
+          ),
+        );
+
+        provider.dispose();
+      },
+    );
+
+    await run('posts an error when opening the LiveKit companion page fails', async () => {
+      liveKitGenerateTokenError = null;
+      liveKitJoinRequests = [];
+      liveKitServerStartCalls = 0;
+      liveKitServerStopCalls = 0;
+      openedExternalPaths.length = 0;
+      openExternalResult = false;
+
+      const { webview, emit } = createWebview();
+      const provider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+
+      provider.resolveWebviewView({ webview } as any);
+
+      await emit({ type: 'joinLiveKitCall' });
+
+      assert.equal(liveKitJoinRequests.length, 1);
+      assert.equal(liveKitServerStartCalls, 1);
+      assert.deepEqual(openedExternalPaths, [
+        `http://127.0.0.1:4545?token=livekit-token&serverUrl=${encodeURIComponent('wss://livekit.test')}&roomName=${encodeURIComponent(liveKitJoinRequests[0]!.roomName)}`,
+      ]);
+      assert.ok(
+        webview.postedMessages.some(
+          (message) =>
+            message.type === 'liveKitCallStatus' &&
+            message.status === 'error' &&
+            message.error === 'Failed to open LiveKit call in your browser.',
+        ),
+      );
+      assert.ok(
+        !webview.postedMessages.some(
+          (message) => message.type === 'liveKitCallStatus' && message.status === 'joined',
+        ),
+      );
+
+      provider.dispose();
+      openExternalResult = true;
+    });
+
+    await run(
+      'posts speechBridgeTranscript after a successful speech transcription request',
+      async () => {
+        persistedConfig = {
+          externalAssetDirectories: [],
+          speech: { enabled: true, bridgeUrl: 'http://127.0.0.1:4100' },
+        };
+        speechBridgeTranscript = 'Bridge transcript';
+        speechBridgeError = null;
+
+        const { webview, emit } = createWebview();
+        const provider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+
+        provider.resolveWebviewView({ webview } as any);
+
+        await emit({ type: 'requestSpeechTranscription' });
+
+        assert.ok(
+          webview.postedMessages.some(
+            (message) =>
+              message.type === 'speechBridgeTranscript' &&
+              message.transcript === 'Bridge transcript',
+          ),
+        );
+
+        provider.dispose();
+      },
+    );
+
+    await run('bootstraps speech bridge settings from launch command config', async () => {
+      persistedConfig = {
+        externalAssetDirectories: [],
+        speech: {
+          enabled: true,
+          launchCommand: 'handy-bridge --serve',
+          autoConnect: true,
+        },
+      };
+      releaseRestore = null;
+
+      const { webview, emit } = createWebview();
+      const provider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+
+      provider.resolveWebviewView({ webview } as any);
+
+      const readyPromise = emit({ type: 'webviewReady' });
+      await Promise.resolve();
+
+      const restore = releaseRestore as (() => void) | null;
+      assert.ok(restore, 'restore resolver should be captured');
+      restore();
+      await readyPromise;
+
+      const settingsLoaded = webview.postedMessages.find(
+        (message) => message.type === 'settingsLoaded',
+      );
+      assert.deepEqual(settingsLoaded?.speechBridge, {
+        configured: true,
+        enabled: true,
+        autoConnect: true,
+        launchCommand: 'handy-bridge --serve',
+        resolvedBridgeUrl: 'http://127.0.0.1:4100',
+        status: 'configured',
+        launched: false,
+      });
+
+      provider.dispose();
+    });
+
+    await run('posts speechBridgeError after a failed speech transcription request', async () => {
+      persistedConfig = {
+        externalAssetDirectories: [],
+        speech: { enabled: true, bridgeUrl: 'http://127.0.0.1:4100' },
+      };
+      speechBridgeError = new Error('Bridge offline');
+
+      const { webview, emit } = createWebview();
+      const provider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+
+      provider.resolveWebviewView({ webview } as any);
+
+      await emit({ type: 'requestSpeechTranscription' });
+
+      assert.ok(
+        webview.postedMessages.some(
+          (message) =>
+            message.type === 'speechBridgeError' &&
+            message.stage === 'transcribe' &&
+            message.message === 'Bridge offline',
+        ),
+      );
+
+      provider.dispose();
+      speechBridgeError = null;
     });
 
     await run(
@@ -892,7 +1866,7 @@ async function main(): Promise<void> {
     await run(
       'shows an actionable VS Code warning when an external asset directory only loads partially',
       async () => {
-        persistedConfig = { externalAssetDirectories: [] };
+        persistedConfig = { externalAssetDirectories: [], speech: undefined };
         openDialogResult = [{ fsPath: '/tmp/external-pack' }];
         sendAssetsToWebviewCalls = [];
         loadDefaultLayoutImpl = () => null;

@@ -1,0 +1,107 @@
+import type { OfficeLayout } from '../office/types.js';
+
+export type CollabRole = 'host' | 'guest';
+
+export interface CollabParticipant {
+  id: string;
+  label: string;
+  role: CollabRole;
+}
+
+export interface CollabMirroredAgent {
+  id: number;
+  runtimeId: string;
+  status: 'active' | 'waiting' | 'error';
+  statusDetail?: string;
+  isExternal: boolean;
+  isWaiting: boolean;
+  permissionSent: boolean;
+  folderName?: string;
+  activeToolIds: string[];
+  activeSubagentToolIds: Record<string, string[]>;
+}
+
+export interface CollabRoomSnapshot {
+  agents: CollabMirroredAgent[];
+  layout: OfficeLayout | null;
+}
+
+export interface CollabState {
+  roomsAvailable: boolean;
+  roomId: string | null;
+  role: CollabRole | null;
+  participants: CollabParticipant[];
+  mirroredAgents: CollabMirroredAgent[];
+  sharedLayout: OfficeLayout | null;
+}
+
+export interface CollabRoomStateMessage {
+  type: 'collabRoomState';
+  roomId: string;
+  role: CollabRole;
+}
+
+export interface CollabRoomSnapshotMessage {
+  type: 'collabRoomSnapshot';
+  roomId: string;
+  participants: CollabParticipant[];
+  snapshot: CollabRoomSnapshot;
+}
+
+export interface CollabRoomEventMessage {
+  type: 'collabRoomEvent';
+  roomId: string;
+  event:
+    | { type: 'agentStatus'; id: number; status: 'active' | 'waiting' | 'error'; detail?: string }
+    | { type: 'agentToolsClear'; id: number }
+    | {
+        type: 'agentToolStart';
+        id: number;
+        toolId: string;
+        status: string;
+        toolName?: string;
+        taskLabel?: string;
+      }
+    | { type: 'agentToolDone'; id: number; toolId: string; toolName?: string; taskLabel?: string }
+    | { type: 'agentToolPermission'; id: number }
+    | { type: 'agentToolPermissionClear'; id: number }
+    | {
+        type: 'subagentToolStart';
+        id: number;
+        parentToolId: string;
+        toolId: string;
+        status: string;
+        toolName?: string;
+        taskLabel?: string;
+      }
+    | {
+        type: 'subagentToolDone';
+        id: number;
+        parentToolId: string;
+        toolId: string;
+        toolName?: string;
+        taskLabel?: string;
+      }
+    | { type: 'subagentClear'; id: number; parentToolId: string; taskLabel?: string }
+    | { type: 'subagentToolPermission'; id: number; parentToolId: string }
+    | { type: 'agentIdle'; id: number };
+}
+
+export interface CollabRoomLeftMessage {
+  type: 'collabRoomLeft';
+}
+
+export type CollabMessage =
+  | CollabRoomLeftMessage
+  | CollabRoomEventMessage
+  | CollabRoomSnapshotMessage
+  | CollabRoomStateMessage;
+
+export const initialCollabState: CollabState = {
+  roomsAvailable: false,
+  roomId: null,
+  role: null,
+  participants: [],
+  mirroredAgents: [],
+  sharedLayout: null,
+};

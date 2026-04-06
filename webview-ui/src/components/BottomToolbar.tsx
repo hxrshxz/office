@@ -18,6 +18,17 @@ interface BottomToolbarProps {
   onToggleWatchAllSessions: () => void;
   subagentDisplay: string;
   onSubagentDisplayChange: (mode: string) => void;
+  collabAvailable?: boolean;
+  collabOpen?: boolean;
+  onToggleCollab?: () => void;
+  chatAvailable?: boolean;
+  chatOpen?: boolean;
+  chatUnreadCount?: number;
+  onToggleChat?: () => void;
+  inCall?: boolean;
+  callError?: string | null;
+  onJoinCall?: () => void;
+  onLeaveCall?: () => void;
 }
 
 const panelStyle: React.CSSProperties = {
@@ -65,6 +76,17 @@ export function BottomToolbar({
   onToggleWatchAllSessions,
   subagentDisplay,
   onSubagentDisplayChange,
+  collabAvailable = false,
+  collabOpen = false,
+  onToggleCollab,
+  chatAvailable = false,
+  chatOpen = false,
+  chatUnreadCount = 0,
+  onToggleChat,
+  inCall = false,
+  callError = null,
+  onJoinCall,
+  onLeaveCall,
 }: BottomToolbarProps) {
   const [hovered, setHovered] = useState<string | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -259,6 +281,74 @@ export function BottomToolbar({
       >
         Layout
       </button>
+      {collabAvailable && onToggleCollab ? (
+        <button
+          onClick={onToggleCollab}
+          onMouseEnter={() => setHovered('collab')}
+          onMouseLeave={() => setHovered(null)}
+          style={
+            collabOpen
+              ? { ...btnActive }
+              : {
+                  ...btnBase,
+                  background:
+                    hovered === 'collab' ? 'var(--pixel-btn-hover-bg)' : btnBase.background,
+                }
+          }
+          title="Collaboration"
+        >
+          Collab
+        </button>
+      ) : null}
+      {chatAvailable && onToggleChat ? (
+        <button
+          onClick={onToggleChat}
+          onMouseEnter={() => setHovered('chat')}
+          onMouseLeave={() => setHovered(null)}
+          style={
+            chatOpen
+              ? { ...btnActive }
+              : {
+                  ...btnBase,
+                  background: hovered === 'chat' ? 'var(--pixel-btn-hover-bg)' : btnBase.background,
+                }
+          }
+          title="Chat"
+        >
+          Chat{chatUnreadCount > 0 ? ` (${chatUnreadCount})` : ''}
+        </button>
+      ) : null}
+      {onJoinCall && onLeaveCall ? (
+        <button
+          onClick={inCall ? onLeaveCall : onJoinCall}
+          onMouseEnter={() => setHovered('call')}
+          onMouseLeave={() => setHovered(null)}
+          style={
+            inCall
+              ? { ...btnActive, border: '2px solid var(--pixel-green)' }
+              : {
+                  ...btnBase,
+                  background: hovered === 'call' ? 'var(--pixel-btn-hover-bg)' : btnBase.background,
+                }
+          }
+          title={callError ? `Call error: ${callError}` : inCall ? 'Leave call' : 'Join call'}
+        >
+          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {inCall && (
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  background: 'var(--pixel-green)',
+                  display: 'inline-block',
+                  flexShrink: 0,
+                }}
+              />
+            )}
+            {inCall ? 'Leave' : 'Call'}
+          </span>
+        </button>
+      ) : null}
       <div style={{ position: 'relative' }}>
         <button
           onClick={() => setIsSettingsOpen((v) => !v)}
