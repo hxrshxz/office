@@ -14,10 +14,10 @@ import {
   sendExistingAgents,
   sendLayout,
 } from './agentManager.js';
-import type { LoadedAssets } from './assetLoader.js';
 import {
   loadCharacterSprites,
   loadDefaultLayout,
+  type LoadedAssets,
   loadFloorTiles,
   loadFurnitureAssets,
   loadWallTiles,
@@ -29,8 +29,15 @@ import {
 } from './assetLoader.js';
 import type { CallScope, CallState } from './call/types.js';
 import type { SendChatMessage } from './chat/types.js';
-import type { CollabRoomSession, CollabRoomSnapshot, RoomClient } from './collab/index.js';
-import { createRoomClient, RoomStatePublisher } from './collab/index.js';
+import {
+  type CollabRoomSession,
+  type CollabRoomSnapshot,
+  createRoomClient,
+  type RoomClient,
+  RoomStatePublisher,
+} from './collab/index.js';
+import { buildInviteMetadata } from './collab/inviteMetadata.js';
+import { startCollabServer } from './collab/server.js';
 import { readConfig, writeConfig } from './configPersistence.js';
 import {
   GLOBAL_KEY_ALWAYS_SHOW_LABELS,
@@ -104,11 +111,25 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
   // Backend-only scaffold for OpenCode activity transport.
   openCodeActivitySources = new Map<number, OpenCodeActivitySource>();
   openCodeActivityRetryTimers = new Map<number, ReturnType<typeof setTimeout>>();
-  private readonly roomClient: RoomClient = createRoomClient();
-  private readonly roomStatePublisher = new RoomStatePublisher(this.roomClient, () =>
+  private roomClient: RoomClient = createRoomClient();
+  private roomStatePublisher = new RoomStatePublisher(this.roomClient, () =>
     this.buildCollabRoomSnapshot(),
   );
   private collabRoomSession: CollabRoomSession | null = null;
+  private localCollabServer: {
+    host: string;
+    port: number;
+    stop: () => Promise<void>;
+  } | null = null;
+  private localCollabServerStartPromise: Promise<void> | null = null;
+  private localCollabServerState: {
+    status: 'stopped' | 'starting' | 'running' | 'stopping' | 'error';
+    backendUrl: string | null;
+    errorMessage?: string;
+  } = {
+    status: 'stopped',
+    backendUrl: null,
+  };
   private callState: CallState = {
     joined: false,
     scope: 'global',
@@ -186,6 +207,148 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     await this.roomStatePublisher.publishSnapshot();
   }
 
+  private getConfiguredCollabMode(): 'local' | 'internet' {
+    return readConfig().collab?.mode === 'internet' ? 'internet' : 'local';
+  }
+
+  private getConfiguredCollabBackendUrl(): string | undefined {
+    const backendUrl = readConfig().collab?.backendUrl?.trim();
+    return backendUrl && backendUrl.length > 0 ? backendUrl : undefined;
+  }
+
+  private getEffectiveCollabBackendUrl(): string | undefined {
+    if (this.getConfiguredCollabMode() === 'internet') {
+      return this.getConfiguredCollabBackendUrl();
+    }
+    return this.localCollabServerState.status === 'running'
+      ? (this.localCollabServerState.backendUrl ?? undefined)
+      : undefined;
+  }
+
+  private async recreateRoomClient(): Promise<void> {
+    const activeSession = this.collabRoomSession;
+    this.roomSnapshotSubscription?.dispose();
+    this.roomSnapshotSubscription = null;
+    this.roomEventSubscription?.dispose();
+    this.roomEventSubscription = null;
+    this.chatSubscription?.dispose();
+    this.chatSubscription = null;
+    this.callSignalSubscription?.dispose();
+    this.callSignalSubscription = null;
+    this.roomClient.dispose();
+    this.roomClient = createRoomClient({ backendUrl: this.getEffectiveCollabBackendUrl() });
+    this.roomStatePublisher = new RoomStatePublisher(this.roomClient, () =>
+      this.buildCollabRoomSnapshot(),
+    );
+    if (!activeSession) {
+      return;
+    }
+    await this.clearCollabRoomState();
+    try {
+      this.collabRoomSession =
+        activeSession.role === 'host'
+          ? await this.roomClient.createRoom({ roomId: activeSession.roomId })
+          : await this.roomClient.joinRoom(activeSession.roomId);
+      if (this.collabRoomSession.role === 'host') {
+        this.roomClient.registerHostPromptHandler((agentId, text, source) =>
+          this.deliverPrompt(agentId, text, source),
+        );
+      }
+      this.subscribeToRoomChat();
+      this.subscribeToRoomState();
+      this.postCollabRoomState();
+      if (this.collabRoomSession.role === 'host') {
+        await this.publishCollabSnapshot();
+      }
+    } catch {
+      await this.clearCollabRoomState();
+    }
+  }
+
+  private postLocalCollabServerStatus(): void {
+    this.webview?.postMessage({
+      type: 'localCollabServerStatus',
+      status: this.localCollabServerState.status,
+      backendUrl: this.localCollabServerState.backendUrl,
+      ...(this.localCollabServerState.errorMessage
+        ? { errorMessage: this.localCollabServerState.errorMessage }
+        : {}),
+    });
+  }
+
+  private async clearCollabRoomState(): Promise<void> {
+    this.collabRoomSession = null;
+    this.webview?.postMessage({ type: 'collabRoomLeft' });
+  }
+
+  private async startLocalCollabServer(): Promise<void> {
+    if (this.localCollabServerStartPromise) {
+      await this.localCollabServerStartPromise;
+      return;
+    }
+    if (this.localCollabServer) {
+      this.localCollabServerState = {
+        status: 'running',
+        backendUrl: this.localCollabServerState.backendUrl,
+      };
+      await this.recreateRoomClient();
+      this.postLocalCollabServerStatus();
+      return;
+    }
+    this.localCollabServerStartPromise = (async () => {
+      this.localCollabServerState = {
+        status: 'starting',
+        backendUrl: null,
+      };
+      this.postLocalCollabServerStatus();
+      try {
+        this.localCollabServer = await startCollabServer({ host: '127.0.0.1', port: 8787 });
+        this.localCollabServerState = {
+          status: 'running',
+          backendUrl: `http://${this.localCollabServer.host}:${this.localCollabServer.port}`,
+        };
+        await this.recreateRoomClient();
+      } catch (error) {
+        this.localCollabServer = null;
+        this.localCollabServerState = {
+          status: 'error',
+          backendUrl: null,
+          errorMessage:
+            error instanceof Error ? error.message : 'Failed to start collaboration server.',
+        };
+      } finally {
+        this.postLocalCollabServerStatus();
+        this.localCollabServerStartPromise = null;
+      }
+    })();
+    await this.localCollabServerStartPromise;
+  }
+
+  private async stopLocalCollabServer(): Promise<void> {
+    if (!this.localCollabServer) {
+      this.localCollabServerState = {
+        status: 'stopped',
+        backendUrl: null,
+      };
+      await this.recreateRoomClient();
+      this.postLocalCollabServerStatus();
+      return;
+    }
+    this.localCollabServerState = {
+      status: 'stopping',
+      backendUrl: this.localCollabServerState.backendUrl,
+    };
+    this.postLocalCollabServerStatus();
+    await this.localCollabServer.stop();
+    this.localCollabServer = null;
+    this.localCollabServerState = {
+      status: 'stopped',
+      backendUrl: null,
+    };
+    await this.recreateRoomClient();
+    this.postLocalCollabServerStatus();
+  }
+
   private postCollabRoomState(): void {
     if (!this.collabRoomSession) {
       return;
@@ -194,6 +357,11 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
       type: 'collabRoomState',
       roomId: this.collabRoomSession.roomId,
       role: this.collabRoomSession.role,
+      invite: buildInviteMetadata({
+        roomId: this.collabRoomSession.roomId,
+        mode: this.getConfiguredCollabMode(),
+        backendUrl: this.getEffectiveCollabBackendUrl(),
+      }),
     });
   }
 
@@ -916,6 +1084,35 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
             this.roomAwareWebview?.postMessage({ type: 'agentClosed', id });
           }
         }
+      } else if (message.type === 'saveSettings') {
+        const config = readConfig();
+        const nextCollab =
+          message.settings && typeof message.settings === 'object' && 'collab' in message.settings
+            ? (message.settings.collab as
+                | { mode?: 'local' | 'internet'; backendUrl?: string }
+                | undefined)
+            : undefined;
+        writeConfig({
+          ...config,
+          ...(nextCollab ? { collab: nextCollab } : {}),
+        });
+        await this.recreateRoomClient();
+        this.webview?.postMessage({
+          type: 'settingsLoaded',
+          collab: readConfig().collab,
+          capabilities: {
+            collab: {
+              rooms: true,
+              chat: true,
+              call: true,
+            },
+          },
+        });
+        this.postLocalCollabServerStatus();
+      } else if (message.type === 'startLocalCollabServer') {
+        await this.startLocalCollabServer();
+      } else if (message.type === 'stopLocalCollabServer') {
+        await this.stopLocalCollabServer();
       } else if (message.type === 'webviewReady') {
         const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
         try {
@@ -966,8 +1163,6 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
         this.watchAllSessions.current = watchAllSessions;
         const config = readConfig();
         const speechBridge = await this.resetSpeechBridgeRuntime().getBootstrapState();
-        const collabTransport = this.roomClient.getTransportInfo();
-        const hasRemoteCollabTransport = collabTransport.kind === 'websocket';
         const settingsLoaded: SettingsLoadedMessage = {
           type: 'settingsLoaded',
           soundEnabled,
@@ -977,16 +1172,18 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           alwaysShowLabels,
           subagentDisplay,
           externalAssetDirectories: config.externalAssetDirectories,
+          collab: config.collab,
           speechBridge,
           capabilities: {
             collab: {
-              rooms: hasRemoteCollabTransport,
-              chat: hasRemoteCollabTransport,
-              call: hasRemoteCollabTransport,
+              rooms: true,
+              chat: true,
+              call: true,
             },
           },
         };
         this.webview?.postMessage(settingsLoaded);
+        this.postLocalCollabServerStatus();
 
         // Send workspace folders to webview (only when multi-root)
         const wsFolders = vscode.workspace.workspaceFolders;
@@ -1467,6 +1664,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
       this.webview?.postMessage({
         type: 'liveKitCallStatus',
         status: 'joined',
+        url: callUrl,
         roomName: tokenResponse.roomName,
         serverUrl: tokenResponse.serverUrl,
         port: serverInfo.port,
@@ -1537,6 +1735,8 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     this.speechBridgeRuntime?.dispose();
     this.speechBridgeRuntime = null;
     void stopCallServer();
+    void this.localCollabServer?.stop();
+    this.localCollabServer = null;
     this.roomClient.dispose();
   }
 }

@@ -130,9 +130,21 @@ export function applyCollabMessage(state: CollabState, msg: CollabMessage): Coll
       ...state,
       roomId: msg.roomId,
       role: msg.role,
+      invite: msg.invite ?? null,
       participants: [],
       mirroredAgents: [],
       sharedLayout: null,
+    };
+  }
+
+  if (msg.type === 'localCollabServerStatus') {
+    return {
+      ...state,
+      localServerStatus: {
+        status: msg.status,
+        backendUrl: msg.backendUrl,
+        ...(msg.errorMessage ? { errorMessage: msg.errorMessage } : {}),
+      },
     };
   }
 
@@ -257,6 +269,7 @@ export function applyCollabMessage(state: CollabState, msg: CollabMessage): Coll
       ...state,
       roomId: null,
       role: null,
+      invite: null,
       participants: [],
       mirroredAgents: [],
       sharedLayout: null,
@@ -746,8 +759,11 @@ export function useExtensionMessages(
         }
         setCollabState((prev) => ({
           ...prev,
+          config: msg.collab ?? prev.config,
           roomsAvailable: msg.capabilities?.collab?.rooms === true,
         }));
+      } else if (msg.type === 'localCollabServerStatus') {
+        setCollabState((prev) => applyCollabMessage(prev, msg as CollabMessage));
       } else if (msg.type === 'collabRoomState') {
         setCollabRoomRole(msg.role === 'host' || msg.role === 'guest' ? msg.role : null);
         setCollabState((prev) => applyCollabMessage(prev, msg as CollabMessage));

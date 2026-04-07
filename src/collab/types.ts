@@ -2,11 +2,29 @@ import type { JoinCallOptions, SignalingEnvelope } from '../call/types.js';
 import type { ChatChannel, ChatMessage } from '../chat/types.js';
 import type { OfficeEvent } from '../types.js';
 
+export type LocalCollabServerStatus = 'stopped' | 'starting' | 'running' | 'stopping' | 'error';
+
+export interface StartLocalCollabServerMessage {
+  type: 'startLocalCollabServer';
+}
+
+export interface StopLocalCollabServerMessage {
+  type: 'stopLocalCollabServer';
+}
+
+export interface LocalCollabServerStatusMessage {
+  type: 'localCollabServerStatus';
+  status: LocalCollabServerStatus;
+  backendUrl: string | null;
+  errorMessage?: string;
+}
+
 export type CollabRoomRole = 'host' | 'guest';
 
 export interface CollabRoomSession {
   roomId: string;
   role: CollabRoomRole;
+  sessionId?: string;
 }
 
 export interface CollabParticipant {

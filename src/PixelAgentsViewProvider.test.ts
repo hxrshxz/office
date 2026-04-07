@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import Module from 'node:module';
 
+import type {
+  LocalCollabServerStatusMessage,
+  StartLocalCollabServerMessage,
+  StopLocalCollabServerMessage,
+} from './collab/types.js';
 import type { AgentState, OpenCodeActivityTransport } from './types.js';
 
 type Message = { type: string; [key: string]: unknown };
@@ -184,16 +189,22 @@ async function main(): Promise<void> {
   let launchRuntimeTerminalError: Error | null = null;
   let restoreAgentFactory: (id: number) => AgentState = createAgent;
   let openDialogResult: Array<{ fsPath: string }> | undefined;
-  let persistedConfig = {
+  let persistedConfig: {
+    externalAssetDirectories: string[];
+    collab?: {
+      mode?: 'local' | 'internet';
+      backendUrl?: string;
+    };
+    speech?: {
+      enabled?: boolean;
+      bridgeUrl?: string;
+      launchCommand?: string;
+      autoConnect?: boolean;
+    };
+  } = {
     externalAssetDirectories: [] as string[],
-    speech: undefined as
-      | {
-          enabled?: boolean;
-          bridgeUrl?: string;
-          launchCommand?: string;
-          autoConnect?: boolean;
-        }
-      | undefined,
+    collab: undefined,
+    speech: undefined,
   };
   let loadDefaultLayoutImpl: (assetsRoot: string) => Record<string, unknown> | null = () => null;
   let loadCharacterSpritesImpl: () => Promise<LoadedCharacterSpritesStub | null> = async () => null;
@@ -213,9 +224,37 @@ async function main(): Promise<void> {
   }> = [];
   let liveKitServerStartCalls = 0;
   let liveKitServerStopCalls = 0;
+  let collabServerStartCalls = 0;
+  let collabServerStopCalls = 0;
+  let useRealCollabServer = false;
+  let startCollabServerImpl = async () => {
+    collabServerStartCalls += 1;
+    return {
+      host: '127.0.0.1',
+      port: 8787,
+      stop: async () => {
+        collabServerStopCalls += 1;
+      },
+    };
+  };
   let sendExistingAgentsImpl: (agents: Map<number, AgentState>) => void = (agents) => {
     existingAgentSnapshots.push([...agents.keys()].sort((a, b) => a - b));
   };
+
+  const _startLocalCollabServerMessage: StartLocalCollabServerMessage = {
+    type: 'startLocalCollabServer',
+  };
+  const _stopLocalCollabServerMessage: StopLocalCollabServerMessage = {
+    type: 'stopLocalCollabServer',
+  };
+  const _localCollabServerStatusMessage: LocalCollabServerStatusMessage = {
+    type: 'localCollabServerStatus',
+    status: 'stopped',
+    backendUrl: null,
+  };
+  void _startLocalCollabServerMessage;
+  void _stopLocalCollabServerMessage;
+  void _localCollabServerStatusMessage;
 
   moduleWithLoad._load = function patchedLoad(request, parent, isMain) {
     if (request === 'vscode') {
@@ -388,11 +427,16 @@ async function main(): Promise<void> {
         readConfig() {
           return {
             externalAssetDirectories: [...persistedConfig.externalAssetDirectories],
+            ...(persistedConfig.collab ? { collab: { ...persistedConfig.collab } } : {}),
             ...(persistedConfig.speech ? { speech: { ...persistedConfig.speech } } : {}),
           };
         },
         writeConfig: (config: {
           externalAssetDirectories: string[];
+          collab?: {
+            mode?: 'local' | 'internet';
+            backendUrl?: string;
+          };
           speech?: {
             enabled?: boolean;
             bridgeUrl?: string;
@@ -402,9 +446,19 @@ async function main(): Promise<void> {
         }) => {
           persistedConfig = {
             externalAssetDirectories: [...config.externalAssetDirectories],
+            collab: config.collab ? { ...config.collab } : undefined,
             speech: config.speech ? { ...config.speech } : undefined,
           };
         },
+      };
+    }
+
+    if (request === './collab/server.js') {
+      if (useRealCollabServer) {
+        return originalLoad.call(this, request, parent, isMain);
+      }
+      return {
+        startCollabServer: async () => startCollabServerImpl(),
       };
     }
 
@@ -1077,6 +1131,120 @@ async function main(): Promise<void> {
       provider.dispose();
     });
 
+    await run('starts and stops the local collab backend from the webview', async () => {
+      startCollabServerImpl = async () => {
+        collabServerStartCalls += 1;
+        return {
+          host: '127.0.0.1',
+          port: 8787,
+          stop: async () => {
+            collabServerStopCalls += 1;
+          },
+        };
+      };
+      const { webview, emit } = createWebview();
+      const provider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+
+      provider.resolveWebviewView({ webview } as any);
+
+      await emit({ type: 'startLocalCollabServer' });
+
+      assert.deepEqual(webview.postedMessages[webview.postedMessages.length - 1], {
+        type: 'localCollabServerStatus',
+        status: 'running',
+        backendUrl: 'http://127.0.0.1:8787',
+      });
+      assert.equal(collabServerStartCalls, 1);
+
+      await emit({ type: 'stopLocalCollabServer' });
+
+      assert.deepEqual(webview.postedMessages[webview.postedMessages.length - 1], {
+        type: 'localCollabServerStatus',
+        status: 'stopped',
+        backendUrl: null,
+      });
+      assert.equal(collabServerStopCalls, 1);
+
+      provider.dispose();
+    });
+
+    await run(
+      'does not start the local collab backend twice while startup is in flight',
+      async () => {
+        collabServerStartCalls = 0;
+        collabServerStopCalls = 0;
+        let resolveStart:
+          | ((value: { host: string; port: number; stop: () => Promise<void> }) => void)
+          | null = null;
+        startCollabServerImpl = async () => {
+          collabServerStartCalls += 1;
+          return await new Promise<{ host: string; port: number; stop: () => Promise<void> }>(
+            (resolve) => {
+              resolveStart = resolve;
+            },
+          );
+        };
+
+        const { webview, emit } = createWebview();
+        const provider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+
+        provider.resolveWebviewView({ webview } as any);
+
+        const firstStart = emit({ type: 'startLocalCollabServer' });
+        const secondStart = emit({ type: 'startLocalCollabServer' });
+        await Promise.resolve();
+
+        assert.equal(collabServerStartCalls, 1);
+        const startResolver = resolveStart as
+          | ((value: { host: string; port: number; stop: () => Promise<void> }) => void)
+          | null;
+        if (!startResolver) {
+          throw new Error('start resolver should be captured');
+        }
+
+        startResolver({
+          host: '127.0.0.1',
+          port: 8787,
+          stop: async () => {
+            collabServerStopCalls += 1;
+          },
+        });
+        await Promise.all([firstStart, secondStart]);
+
+        assert.deepEqual(webview.postedMessages[webview.postedMessages.length - 1], {
+          type: 'localCollabServerStatus',
+          status: 'running',
+          backendUrl: 'http://127.0.0.1:8787',
+        });
+
+        provider.dispose();
+        startCollabServerImpl = async () => {
+          collabServerStartCalls += 1;
+          return {
+            host: '127.0.0.1',
+            port: 8787,
+            stop: async () => {
+              collabServerStopCalls += 1;
+            },
+          };
+        };
+      },
+    );
+
     await run('joins an in-process collab room as a guest', async () => {
       const { webview, emit } = createWebview();
       const provider = new PixelAgentsViewProvider({
@@ -1112,6 +1280,98 @@ async function main(): Promise<void> {
       );
 
       provider.dispose();
+    });
+
+    await run('builds invite metadata from the stable room identity', async () => {
+      const { webview, emit } = createWebview();
+      const provider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+
+      provider.resolveWebviewView({ webview } as any);
+
+      await emit({ type: 'collabCreateRoom' });
+
+      const roomState = webview.postedMessages.find(
+        (message) => message.type === 'collabRoomState',
+      ) as Message | undefined;
+      const invite = roomState?.invite as
+        | { roomId?: string; inviteCode?: string; shareText?: string }
+        | undefined;
+      assert.equal(invite?.roomId, roomState?.roomId);
+      assert.equal(invite?.inviteCode, roomState?.roomId);
+      assert.match(
+        invite?.shareText ?? '',
+        /no collaboration backend is configured for this room yet/i,
+      );
+
+      provider.dispose();
+    });
+
+    await run('rebuilds the active collab room when the backend settings change', async () => {
+      useRealCollabServer = true;
+      const { startCollabServer } = await import('./collab/server.js');
+      const server = await startCollabServer({ port: 0 });
+      try {
+        const backendUrl = `http://127.0.0.1:${server.port}`;
+        const { webview, emit } = createWebview();
+        const provider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+
+        provider.resolveWebviewView({ webview } as any);
+        provider.agents.set(70, createAgent(70));
+
+        await emit({ type: 'collabCreateRoom' });
+        webview.postedMessages.length = 0;
+
+        await emit({
+          type: 'saveSettings',
+          settings: {
+            collab: {
+              mode: 'internet',
+              backendUrl,
+            },
+          },
+        });
+
+        const roomState = webview.postedMessages.find(
+          (message) => message.type === 'collabRoomState',
+        ) as Message | undefined;
+        assert.equal(roomState?.roomId, 'room-host');
+        assert.equal(roomState?.role, 'host');
+        assert.deepEqual(roomState?.invite, {
+          roomId: 'room-host',
+          inviteCode: 'room-host',
+          shareTarget: 'room',
+          backendUrl,
+          shareText: `Pixel Agents collaboration invite\nRoom: room-host\nBackend: ${backendUrl}`,
+        });
+        assert.ok(
+          webview.postedMessages.some(
+            (message) =>
+              message.type === 'collabRoomSnapshot' &&
+              message.roomId === 'room-host' &&
+              typeof message.snapshot === 'object' &&
+              message.snapshot !== null,
+          ),
+        );
+
+        provider.dispose();
+      } finally {
+        useRealCollabServer = false;
+        await server.stop();
+      }
     });
 
     await run(
@@ -1243,7 +1503,13 @@ async function main(): Promise<void> {
       },
     );
 
-    await run('does not advertise remote collab without a backend transport', async () => {
+    await run('advertises the easy collab panel with local mode by default', async () => {
+      persistedConfig = {
+        externalAssetDirectories: [],
+        collab: undefined,
+        speech: undefined,
+      };
+      releaseRestore = null;
       const { webview, emit } = createWebview();
       const provider = new PixelAgentsViewProvider({
         extensionUri: { fsPath: tempExtensionDir },
@@ -1256,18 +1522,25 @@ async function main(): Promise<void> {
 
       provider.resolveWebviewView({ webview } as any);
 
-      await emit({ type: 'webviewReady' });
+      const readyPromise = emit({ type: 'webviewReady' });
+      await Promise.resolve();
+
+      const restore = releaseRestore as (() => void) | null;
+      assert.ok(restore, 'restore resolver should be captured');
+      restore();
+      await readyPromise;
 
       const settingsLoaded = webview.postedMessages.find(
         (message) => message.type === 'settingsLoaded',
       );
       assert.deepEqual(settingsLoaded?.capabilities, {
         collab: {
-          rooms: false,
-          chat: false,
-          call: false,
+          rooms: true,
+          chat: true,
+          call: true,
         },
       });
+      assert.deepEqual(settingsLoaded?.collab, undefined);
 
       provider.dispose();
     });
@@ -1469,7 +1742,9 @@ async function main(): Promise<void> {
             (message) =>
               message.type === 'liveKitCallStatus' &&
               message.status === 'joined' &&
-              message.roomName === liveKitJoinRequests[0]?.roomName,
+              message.roomName === liveKitJoinRequests[0]?.roomName &&
+              message.url ===
+                `http://127.0.0.1:4545?token=livekit-token&serverUrl=${encodeURIComponent('wss://livekit.test')}&roomName=${encodeURIComponent(liveKitJoinRequests[0]!.roomName)}`,
           ),
         );
 
@@ -1529,6 +1804,48 @@ async function main(): Promise<void> {
 
       provider.dispose();
       openExternalResult = true;
+    });
+
+    await run('reuses the collab room id for LiveKit when available', async () => {
+      liveKitGenerateTokenError = null;
+      liveKitJoinRequests = [];
+      liveKitServerStartCalls = 0;
+      openedExternalPaths.length = 0;
+      openExternalResult = true;
+
+      const { webview, emit } = createWebview();
+      const provider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+
+      provider.resolveWebviewView({ webview } as any);
+      await emit({ type: 'collabCreateRoom' });
+
+      liveKitJoinRequests = [];
+      openedExternalPaths.length = 0;
+
+      await emit({ type: 'joinLiveKitCall' });
+
+      assert.equal(liveKitJoinRequests.length, 1);
+      assert.equal(liveKitJoinRequests[0]?.roomName, 'room-host');
+      assert.deepEqual(openedExternalPaths, [
+        `http://127.0.0.1:4545?token=livekit-token&serverUrl=${encodeURIComponent('wss://livekit.test')}&roomName=${encodeURIComponent('room-host')}`,
+      ]);
+      assert.ok(
+        webview.postedMessages.some(
+          (message) =>
+            message.type === 'liveKitCallStatus' &&
+            message.status === 'joined' &&
+            message.roomName === 'room-host',
+        ),
+      );
+
+      provider.dispose();
     });
 
     await run(
@@ -1772,6 +2089,7 @@ async function main(): Promise<void> {
         throw new Error('broken bundled default layout');
       };
       loadFurnitureAssetsImpl = async () => null;
+      releaseRestore = null;
       warningMessages.length = 0;
       errorMessages.length = 0;
 
@@ -1787,7 +2105,13 @@ async function main(): Promise<void> {
 
       provider.resolveWebviewView({ webview } as any);
 
-      await emit({ type: 'webviewReady' });
+      const readyPromise = emit({ type: 'webviewReady' });
+      await Promise.resolve();
+
+      const restore = releaseRestore as (() => void) | null;
+      assert.ok(restore, 'restore resolver should be captured');
+      restore();
+      await readyPromise;
       await Promise.resolve();
 
       assert.deepEqual(errorMessages, [
@@ -1818,6 +2142,7 @@ async function main(): Promise<void> {
         loadFloorTilesImpl = async () => ({ sprites: [] });
         loadWallTilesImpl = async () => ({ sets: [] });
         loadFurnitureAssetsImpl = async () => ({ catalog: [], sprites: new Map() });
+        releaseRestore = null;
         warningMessages.length = 0;
         errorMessages.length = 0;
 
@@ -1834,7 +2159,13 @@ async function main(): Promise<void> {
 
           provider.resolveWebviewView({ webview } as any);
 
-          await emit({ type: 'webviewReady' });
+          const readyPromise = emit({ type: 'webviewReady' });
+          await Promise.resolve();
+
+          const restore = releaseRestore as (() => void) | null;
+          assert.ok(restore, 'restore resolver should be captured');
+          restore();
+          await readyPromise;
           await Promise.resolve();
 
           assert.deepEqual(errorMessages, [
@@ -1888,6 +2219,7 @@ async function main(): Promise<void> {
         };
         warningMessages.length = 0;
         errorMessages.length = 0;
+        releaseRestore = null;
 
         const { webview, emit } = createWebview();
         const provider = new PixelAgentsViewProvider({
@@ -1900,7 +2232,13 @@ async function main(): Promise<void> {
         >[0]);
 
         provider.resolveWebviewView({ webview } as any);
-        await emit({ type: 'webviewReady' });
+        const readyPromise = emit({ type: 'webviewReady' });
+        await Promise.resolve();
+
+        const restore = releaseRestore as (() => void) | null;
+        assert.ok(restore, 'restore resolver should be captured');
+        restore();
+        await readyPromise;
         await Promise.resolve();
 
         await emit({ type: 'addExternalAssetDirectory' });
@@ -2720,30 +3058,6 @@ async function main(): Promise<void> {
         existingAgentSnapshots.push([...agents.keys()].sort((a, b) => a - b));
       };
 
-      const fetchCalls: string[] = [];
-      globalThis.fetch = (async (input: string | URL | Request) => {
-        const url =
-          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-        fetchCalls.push(url);
-
-        const encoder = new TextEncoder();
-        const body = new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.enqueue(
-              encoder.encode('data: {"type":"session.error","detail":"transport failed"}\n\n'),
-            );
-            controller.close();
-          },
-        });
-
-        return {
-          ok: true,
-          status: 200,
-          statusText: 'OK',
-          body,
-        } as Response;
-      }) as typeof fetch;
-
       const { webview, emit } = createWebview();
       const provider = new PixelAgentsViewProvider({
         extensionUri: { fsPath: tempExtensionDir },
@@ -2753,6 +3067,17 @@ async function main(): Promise<void> {
       } as ExtensionContextStub as unknown as ConstructorParameters<
         typeof PixelAgentsViewProvider
       >[0]);
+      let subscribeCalls = 0;
+      const activityTransport: OpenCodeActivityTransport = {
+        async subscribe(_serverUrl, _sessionId, _projectDir, onEvent) {
+          subscribeCalls += 1;
+          onEvent({ type: 'session.error', detail: 'transport failed' });
+          return { dispose() {} };
+        },
+      };
+      (
+        provider as unknown as { getOpenCodeActivityTransport(): OpenCodeActivityTransport | null }
+      ).getOpenCodeActivityTransport = () => activityTransport;
 
       provider.resolveWebviewView({ webview } as any);
 
@@ -2766,14 +3091,12 @@ async function main(): Promise<void> {
       await Promise.resolve();
       await Promise.resolve();
 
-      assert.ok(fetchCalls.length >= 1);
-      assert.ok(fetchCalls.every((url) => url === 'http://127.0.0.1:4096/session/session-1/event'));
+      assert.equal(subscribeCalls, 1);
       assert.equal(provider.agents.get(7)?.status, 'error');
       assert.equal(provider.agents.get(7)?.statusDetail, 'transport failed');
       assert.equal(provider.agents.get(7)?.isWaiting, false);
 
       provider.dispose();
-      globalThis.fetch = originalFetch;
     });
 
     await run(
@@ -2856,6 +3179,9 @@ async function main(): Promise<void> {
             linesProcessed: 0,
             openCodeSessionId: 'session-1',
             openCodeServerUrl: 'http://127.0.0.1:4096',
+            sseConnected: false,
+            status: 'active',
+            statusDetail: undefined,
           },
         ],
       });

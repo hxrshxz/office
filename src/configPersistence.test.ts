@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { readConfig, writeConfig } from './configPersistence.js';
+import { readConfig, readConfigFromJson, writeConfig } from './configPersistence.js';
 
 async function main(): Promise<void> {
   const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pixel-agents-config-'));
@@ -36,6 +36,30 @@ async function main(): Promise<void> {
 
     assert.deepEqual(readConfig().speech, {
       enabled: false,
+    });
+
+    writeConfig({
+      externalAssetDirectories: [],
+      collab: {
+        backendUrl: '  https://collab.example.test/base  ',
+      },
+    });
+
+    assert.deepEqual(readConfig().collab, {
+      backendUrl: 'https://collab.example.test/base',
+    });
+
+    const parsedConfig = readConfigFromJson({
+      externalAssetDirectories: [],
+      collab: {
+        mode: 'internet',
+        backendUrl: 'https://collab.example.test',
+      },
+    });
+
+    assert.deepEqual(parsedConfig.collab, {
+      mode: 'internet',
+      backendUrl: 'https://collab.example.test',
     });
 
     console.log('configPersistence test passed');

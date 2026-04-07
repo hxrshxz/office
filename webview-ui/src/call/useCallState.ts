@@ -5,6 +5,7 @@ import { vscode } from '../vscodeApi.js';
 export interface CallState {
   inCall: boolean;
   callUrl: string | null;
+  roomName: string | null;
   error: string | null;
 }
 
@@ -13,11 +14,13 @@ type LiveKitCallStatusMessage = {
   status?: string;
   error?: string;
   url?: string;
+  roomName?: string;
 };
 
 export const initialLiveKitCallViewState: CallState = {
   inCall: false,
   callUrl: null,
+  roomName: null,
   error: null,
 };
 
@@ -32,6 +35,7 @@ export function applyLiveKitCallStatusMessage(
     return {
       inCall: true,
       callUrl: typeof message.url === 'string' ? message.url : null,
+      roomName: typeof message.roomName === 'string' ? message.roomName : null,
       error: null,
     };
   }
@@ -39,6 +43,7 @@ export function applyLiveKitCallStatusMessage(
     return {
       inCall: false,
       callUrl: null,
+      roomName: null,
       error: null,
     };
   }
@@ -46,6 +51,7 @@ export function applyLiveKitCallStatusMessage(
     return {
       inCall: false,
       callUrl: null,
+      roomName: null,
       error: typeof message.error === 'string' ? message.error : 'Call failed',
     };
   }
@@ -68,9 +74,12 @@ export function useCallState() {
     return () => window.removeEventListener('message', handler);
   }, []);
 
-  const joinCall = useCallback(() => {
+  const joinCall = useCallback((roomName?: string) => {
     setState((current) => ({ ...current, error: null }));
-    vscode.postMessage({ type: 'joinLiveKitCall' });
+    vscode.postMessage({
+      type: 'joinLiveKitCall',
+      ...(typeof roomName === 'string' && roomName.trim() ? { roomName: roomName.trim() } : {}),
+    });
   }, []);
 
   const leaveCall = useCallback(() => {
@@ -80,6 +89,7 @@ export function useCallState() {
   return {
     inCall: state.inCall,
     callUrl: state.callUrl,
+    roomName: state.roomName,
     error: state.error,
     joinCall,
     leaveCall,

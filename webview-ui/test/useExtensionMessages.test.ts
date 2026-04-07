@@ -21,6 +21,25 @@ import {
 
 import { upsertToolActivity } from '../src/hooks/toolActivity.ts';
 
+function createCollabState() {
+  return {
+    roomsAvailable: true,
+    roomId: null,
+    role: null,
+    participants: [],
+    mirroredAgents: [],
+    sharedLayout: null,
+    invite: null,
+    localServerStatus: {
+      status: 'stopped' as const,
+      backendUrl: null,
+    },
+    config: {
+      mode: 'local' as const,
+    },
+  };
+}
+
 test('upsertToolActivity updates repeated tool lifecycle status in place', () => {
   const initial: ToolActivity[] = [{ toolId: 'call-parent', status: 'pending', done: false }];
 
@@ -160,37 +179,25 @@ test('voice cancel clears transcript review state without sending', () => {
 });
 
 test('collab room state tracks joined room identity and role', () => {
-  const updated = applyCollabMessage(
-    {
-      roomsAvailable: true,
-      roomId: null,
-      role: null,
-      participants: [],
-      mirroredAgents: [],
-      sharedLayout: null,
-    },
-    { type: 'collabRoomState', roomId: 'room-host', role: 'guest' },
-  );
-
-  assert.deepEqual(updated, {
-    roomsAvailable: true,
+  const updated = applyCollabMessage(createCollabState(), {
+    type: 'collabRoomState',
     roomId: 'room-host',
     role: 'guest',
-    participants: [],
-    mirroredAgents: [],
-    sharedLayout: null,
+  });
+
+  assert.deepEqual(updated, {
+    ...createCollabState(),
+    roomId: 'room-host',
+    role: 'guest',
   });
 });
 
 test('collab room snapshot hydrates mirrored room state without touching local replay handling', () => {
   const updated = applyCollabMessage(
     {
-      roomsAvailable: true,
+      ...createCollabState(),
       roomId: 'room-host',
       role: 'guest',
-      participants: [],
-      mirroredAgents: [],
-      sharedLayout: null,
     },
     {
       type: 'collabRoomSnapshot',
@@ -224,7 +231,7 @@ test('collab room snapshot hydrates mirrored room state without touching local r
   );
 
   assert.deepEqual(updated, {
-    roomsAvailable: true,
+    ...createCollabState(),
     roomId: 'room-host',
     role: 'guest',
     participants: [
@@ -253,10 +260,24 @@ test('collab room snapshot hydrates mirrored room state without touching local r
   });
 });
 
+test('local collab server status updates collab state before joining a room', () => {
+  const updated = applyCollabMessage(createCollabState(), {
+    type: 'localCollabServerStatus',
+    status: 'running',
+    backendUrl: 'http://127.0.0.1:8787',
+  });
+
+  assert.deepEqual(updated.localServerStatus, {
+    status: 'running',
+    backendUrl: 'http://127.0.0.1:8787',
+  });
+  assert.equal(updated.roomId, null);
+});
+
 test('collab room left clears mirrored state', () => {
   const updated = applyCollabMessage(
     {
-      roomsAvailable: true,
+      ...createCollabState(),
       roomId: 'room-host',
       role: 'guest',
       participants: [{ id: 'guest-user', label: 'Guest User', role: 'guest' }],
@@ -278,19 +299,14 @@ test('collab room left clears mirrored state', () => {
   );
 
   assert.deepEqual(updated, {
-    roomsAvailable: true,
-    roomId: null,
-    role: null,
-    participants: [],
-    mirroredAgents: [],
-    sharedLayout: null,
+    ...createCollabState(),
   });
 });
 
 test('collab room event applies live mirrored-agent deltas between snapshots', () => {
   const updated = applyCollabMessage(
     {
-      roomsAvailable: true,
+      ...createCollabState(),
       roomId: 'room-host',
       role: 'guest',
       participants: [
@@ -309,7 +325,6 @@ test('collab room event applies live mirrored-agent deltas between snapshots', (
           activeSubagentToolIds: {},
         },
       ],
-      sharedLayout: null,
     },
     {
       type: 'collabRoomEvent',
@@ -319,7 +334,7 @@ test('collab room event applies live mirrored-agent deltas between snapshots', (
   );
 
   assert.deepEqual(updated, {
-    roomsAvailable: true,
+    ...createCollabState(),
     roomId: 'room-host',
     role: 'guest',
     participants: [
@@ -338,7 +353,6 @@ test('collab room event applies live mirrored-agent deltas between snapshots', (
         activeSubagentToolIds: {},
       },
     ],
-    sharedLayout: null,
   });
 });
 

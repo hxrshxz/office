@@ -11,6 +11,7 @@ import { useCollabState } from './collab/useCollabState.js';
 import { BottomToolbar } from './components/BottomToolbar.js';
 import { ChangelogModal } from './components/ChangelogModal.js';
 import { DebugView } from './components/DebugView.js';
+import { buildCollabSettingsMessage } from './components/settingsModalMessage.js';
 import { VersionIndicator } from './components/VersionIndicator.js';
 import { ZoomControls } from './components/ZoomControls.js';
 import {
@@ -245,7 +246,13 @@ function App() {
   const [inputText, setInputText] = useState('');
   const [voiceInputState, setVoiceInputState] = useState(createVoiceInputState);
   const [chatPanelState, setChatPanelState] = useState(createChatPanelState);
-  const { inCall, error: callError, joinCall, leaveCall } = useCallState();
+  const {
+    inCall,
+    roomName: activeCallRoomName,
+    error: callError,
+    joinCall,
+    leaveCall,
+  } = useCallState();
 
   const handleAgentRightClick = useCallback((agentId: number) => {
     const os = getOfficeState();
@@ -352,19 +359,52 @@ function App() {
       activeSubagentToolIds: {},
     };
   });
+  const [pendingCreateRoomAfterServerStart, setPendingCreateRoomAfterServerStart] = useState(false);
   const collabPanel = useCollabState({
     collabState,
     localAgents,
     onCreateRoom: () => {
-      vscode.postMessage({ type: 'collabCreateRoom' });
+      if (collabState.config.mode === 'internet') {
+        vscode.postMessage({ type: 'collabCreateRoom' });
+        return;
+      }
+      if (collabState.localServerStatus.status === 'running') {
+        vscode.postMessage({ type: 'collabCreateRoom' });
+        return;
+      }
+      setPendingCreateRoomAfterServerStart(true);
+      vscode.postMessage({ type: 'startLocalCollabServer' });
     },
-    onJoinRoom: (roomId: string) => {
+    onJoinRoom: ({ roomId, backendUrl }: { roomId: string; backendUrl?: string }) => {
+      if (
+        backendUrl &&
+        (collabState.config.mode !== 'internet' || collabState.config.backendUrl !== backendUrl)
+      ) {
+        vscode.postMessage(
+          buildCollabSettingsMessage(collabState.config, {
+            mode: 'internet',
+            backendUrl,
+          }),
+        );
+      }
       vscode.postMessage({ type: 'collabJoinRoom', roomId });
     },
   });
   const sharedLayoutSummary = collabPanel.sharedLayout
     ? `${collabPanel.sharedLayout.cols}x${collabPanel.sharedLayout.rows} shared office`
     : null;
+  const preferredCallRoomName = activeCallRoomName ?? collabState.roomId;
+
+  useEffect(() => {
+    if (
+      pendingCreateRoomAfterServerStart &&
+      collabState.roomId === null &&
+      collabState.localServerStatus.status === 'running'
+    ) {
+      setPendingCreateRoomAfterServerStart(false);
+      vscode.postMessage({ type: 'collabCreateRoom' });
+    }
+  }, [collabState.localServerStatus.status, collabState.roomId, pendingCreateRoomAfterServerStart]);
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -521,6 +561,7 @@ function App() {
         onToggleAlwaysShowOverlay={handleToggleAlwaysShowOverlay}
         workspaceFolders={workspaceFolders}
         externalAssetDirectories={externalAssetDirectories}
+        collabConfig={collabState.config}
         watchAllSessions={watchAllSessions}
         onToggleWatchAllSessions={() => {
           const newVal = !watchAllSessions;
@@ -543,8 +584,9 @@ function App() {
           );
         }}
         inCall={inCall}
+        callRoomName={preferredCallRoomName}
         callError={callError}
-        onJoinCall={joinCall}
+        onJoinCall={() => joinCall(collabState.roomId ?? undefined)}
         onLeaveCall={leaveCall}
       />
 
@@ -575,9 +617,31 @@ function App() {
         participants={collabPanel.participants}
         displayedAgents={collabPanel.displayedAgents}
         sharedLayoutSummary={sharedLayoutSummary}
+        panelMode={collabPanel.panelMode}
+        localServerStatus={collabPanel.localServerStatus}
+        invite={collabPanel.invite}
         onJoinRoomIdChange={collabPanel.setJoinRoomId}
         onCreateRoom={collabPanel.handleCreateRoom}
         onJoinRoom={collabPanel.handleJoinRoom}
+        onCopyInvite={() => {
+          const inviteText = collabState.invite?.shareText ?? collabState.invite?.inviteCode;
+          if (!inviteText) {
+            return;
+          }
+          void navigator.clipboard?.writeText(inviteText);
+        }}
+        onToggleCall={() => {
+          if (inCall) {
+            leaveCall();
+            return;
+          }
+          joinCall(collabState.roomId ?? undefined);
+        }}
+        onToggleChat={() => {
+          setChatPanelState((prev) =>
+            reduceChatPanelState(prev, { type: 'setOpen', isOpen: !prev.isOpen }),
+          );
+        }}
       />
 
       <VersionIndicator

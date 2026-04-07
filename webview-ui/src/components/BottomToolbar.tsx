@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
+import type { CollabConfig } from '../collab/types.js';
 import type { WorkspaceFolder } from '../hooks/useExtensionMessages.js';
 import { vscode } from '../vscodeApi.js';
 import { SettingsModal } from './SettingsModal.js';
@@ -14,6 +15,7 @@ interface BottomToolbarProps {
   onToggleAlwaysShowOverlay: () => void;
   workspaceFolders: WorkspaceFolder[];
   externalAssetDirectories: string[];
+  collabConfig?: CollabConfig;
   watchAllSessions: boolean;
   onToggleWatchAllSessions: () => void;
   subagentDisplay: string;
@@ -26,6 +28,7 @@ interface BottomToolbarProps {
   chatUnreadCount?: number;
   onToggleChat?: () => void;
   inCall?: boolean;
+  callRoomName?: string | null;
   callError?: string | null;
   onJoinCall?: () => void;
   onLeaveCall?: () => void;
@@ -72,6 +75,7 @@ export function BottomToolbar({
   onToggleAlwaysShowOverlay,
   workspaceFolders,
   externalAssetDirectories,
+  collabConfig,
   watchAllSessions,
   onToggleWatchAllSessions,
   subagentDisplay,
@@ -84,6 +88,7 @@ export function BottomToolbar({
   chatUnreadCount = 0,
   onToggleChat,
   inCall = false,
+  callRoomName = null,
   callError = null,
   onJoinCall,
   onLeaveCall,
@@ -331,7 +336,17 @@ export function BottomToolbar({
                   background: hovered === 'call' ? 'var(--pixel-btn-hover-bg)' : btnBase.background,
                 }
           }
-          title={callError ? `Call error: ${callError}` : inCall ? 'Leave call' : 'Join call'}
+          title={
+            callError
+              ? `Call error: ${callError}`
+              : inCall
+                ? callRoomName
+                  ? `Leave call (${callRoomName})`
+                  : 'Leave call'
+                : callRoomName
+                  ? `Join call in room ${callRoomName}`
+                  : 'Join call'
+          }
         >
           <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             {inCall && (
@@ -375,6 +390,7 @@ export function BottomToolbar({
           alwaysShowOverlay={alwaysShowOverlay}
           onToggleAlwaysShowOverlay={onToggleAlwaysShowOverlay}
           externalAssetDirectories={externalAssetDirectories}
+          collabConfig={collabConfig}
           watchAllSessions={watchAllSessions}
           onToggleWatchAllSessions={onToggleWatchAllSessions}
           subagentDisplay={subagentDisplay}

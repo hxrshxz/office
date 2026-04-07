@@ -1,0 +1,405 @@
+import assert from 'node:assert/strict';
+
+import WebSocket from 'ws';
+
+import { startCollabServer } from './server.js';
+
+type SocketMessage =
+  | { type: 'chatMessage'; message: { text: string; roomId?: string } }
+  | { type: 'callSignal'; signal: { payload: Record<string, unknown> } }
+  | { type: 'sharedPrompt'; prompt: { agentId: number; text: string; source: string } }
+  | {
+      type: 'roomSnapshot';
+      roomId: string;
+      participants: Array<{ id: string; label: string; role: 'host' | 'guest' }>;
+      snapshot: Record<string, unknown>;
+    }
+  | { type: 'roomEvent'; roomId: string; event: { type: string; id: number; status?: string } };
+
+const SOCKET_WAIT_TIMEOUT_MS = 5000;
+
+function createBackendUrl(port: number): string {
+  return `http://127.0.0.1:${port}`;
+}
+
+async function postJson<TResponse>(url: string, body?: unknown): Promise<TResponse> {
+  return await postJsonWithHeaders<TResponse>(url, undefined, body);
+}
+
+async function postJsonWithHeaders<TResponse>(
+  url: string,
+  headers?: Record<string, string>,
+  body?: unknown,
+): Promise<TResponse> {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  assert.equal(response.ok, true, `expected 2xx from ${url}, got ${response.status}`);
+  if (response.status === 204) {
+    return undefined as TResponse;
+  }
+  return (await response.json()) as TResponse;
+}
+
+async function waitForOpen(socket: WebSocket): Promise<void> {
+  if (socket.readyState === WebSocket.OPEN) {
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(
+      () => reject(new Error('Timed out waiting for websocket open')),
+      SOCKET_WAIT_TIMEOUT_MS,
+    );
+    socket.once('open', () => resolve());
+    socket.once('error', reject);
+    socket.once('open', () => clearTimeout(timeout));
+    socket.once('error', () => clearTimeout(timeout));
+  });
+}
+
+async function waitForMessage(socket: WebSocket): Promise<SocketMessage> {
+  return await new Promise<SocketMessage>((resolve, reject) => {
+    const timeout = setTimeout(
+      () => reject(new Error('Timed out waiting for websocket message')),
+      SOCKET_WAIT_TIMEOUT_MS,
+    );
+    socket.once('message', (data) => {
+      try {
+        clearTimeout(timeout);
+        resolve(JSON.parse(data.toString()) as SocketMessage);
+      } catch (error) {
+        clearTimeout(timeout);
+        reject(error);
+      }
+    });
+    socket.once('error', (error) => {
+      clearTimeout(timeout);
+      reject(error);
+    });
+  });
+}
+
+async function waitForClose(socket: WebSocket): Promise<void> {
+  if (socket.readyState === WebSocket.CLOSED) {
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(
+      () => reject(new Error('Timed out waiting for websocket close')),
+      SOCKET_WAIT_TIMEOUT_MS,
+    );
+    socket.once('close', () => resolve());
+    socket.once('error', reject);
+    socket.once('close', () => clearTimeout(timeout));
+    socket.once('error', () => clearTimeout(timeout));
+  });
+}
+
+async function run(name: string, fn: () => Promise<void>): Promise<void> {
+  try {
+    await fn();
+    console.log(`PASS ${name}`);
+  } catch (error) {
+    console.error(`FAIL ${name}`);
+    throw error;
+  }
+}
+
+async function main(): Promise<void> {
+  await run('creates rooms, joins guests, and replays latest snapshot over websocket', async () => {
+    const server = await startCollabServer({ port: 0 });
+    try {
+      const backendUrl = createBackendUrl(server.port);
+      const created = await postJson<{
+        roomId: string;
+        role: 'host' | 'guest';
+        sessionId?: string;
+      }>(`${backendUrl}/rooms/__new__`);
+      assert.equal(created.role, 'host');
+      assert.ok(created.sessionId);
+
+      await postJsonWithHeaders(
+        `${backendUrl}/rooms/${created.roomId}/snapshot`,
+        { 'x-collab-session-id': created.sessionId ?? '' },
+        {
+          agents: [
+            {
+              id: 1,
+              runtimeId: 'opencode',
+              status: 'active',
+              isExternal: false,
+              isWaiting: false,
+              permissionSent: false,
+              activeToolIds: ['tool-1'],
+              activeSubagentToolIds: {},
+            },
+          ],
+          layout: { version: 1 },
+        },
+      );
+
+      const joined = await postJson<{ roomId: string; role: 'host' | 'guest'; sessionId?: string }>(
+        `${backendUrl}/rooms/${created.roomId}/join`,
+      );
+      assert.equal(joined.role, 'guest');
+      assert.ok(joined.sessionId);
+      assert.notEqual(joined.sessionId, created.sessionId);
+
+      const socket = new WebSocket(
+        `${backendUrl.replace('http://', 'ws://')}/rooms/${created.roomId}/ws?sessionId=${joined.sessionId}`,
+      );
+      const replayPromise = waitForMessage(socket);
+      await waitForOpen(socket);
+      const replay = await replayPromise;
+
+      assert.equal(replay.type, 'roomSnapshot');
+      if (replay.type !== 'roomSnapshot') {
+        throw new Error('expected room snapshot replay');
+      }
+      assert.equal(replay.roomId, created.roomId);
+      assert.equal(replay.participants.length, 2);
+      assert.equal(new Set(replay.participants.map((participant) => participant.id)).size, 2);
+      assert.deepEqual(replay.snapshot, {
+        agents: [
+          {
+            id: 1,
+            runtimeId: 'opencode',
+            status: 'active',
+            isExternal: false,
+            isWaiting: false,
+            permissionSent: false,
+            activeToolIds: ['tool-1'],
+            activeSubagentToolIds: {},
+          },
+        ],
+        layout: { version: 1 },
+      });
+
+      socket.terminate();
+      await waitForClose(socket);
+    } finally {
+      await server.stop();
+    }
+  });
+
+  await run(
+    'relays shared prompts, chat, call signaling, and room events to websocket subscribers',
+    async () => {
+      const server = await startCollabServer({ port: 0 });
+      try {
+        const backendUrl = createBackendUrl(server.port);
+        const created = await postJson<{
+          roomId: string;
+          role: 'host' | 'guest';
+          sessionId?: string;
+        }>(`${backendUrl}/rooms/__new__`);
+        const joined = await postJson<{
+          roomId: string;
+          role: 'host' | 'guest';
+          sessionId?: string;
+        }>(`${backendUrl}/rooms/${created.roomId}/join`);
+        assert.ok(created.sessionId);
+        assert.ok(joined.sessionId);
+
+        await postJsonWithHeaders(
+          `${backendUrl}/rooms/${created.roomId}/snapshot`,
+          { 'x-collab-session-id': created.sessionId ?? '' },
+          {
+            agents: [],
+            layout: { version: 1 },
+          },
+        );
+
+        const hostSocket = new WebSocket(
+          `${backendUrl.replace('http://', 'ws://')}/rooms/${created.roomId}/ws?sessionId=${created.sessionId}`,
+        );
+        const guestSocket = new WebSocket(
+          `${backendUrl.replace('http://', 'ws://')}/rooms/${created.roomId}/ws?sessionId=${joined.sessionId}`,
+        );
+        const hostReplayPromise = waitForMessage(hostSocket);
+        const guestReplayPromise = waitForMessage(guestSocket);
+        await waitForOpen(hostSocket);
+        await waitForOpen(guestSocket);
+
+        await hostReplayPromise;
+        await guestReplayPromise;
+
+        const sharedPromptPromise = waitForMessage(hostSocket);
+        const roomEventPromise = waitForMessage(guestSocket);
+        await postJsonWithHeaders(
+          `${backendUrl}/rooms/${created.roomId}/shared-prompt`,
+          { 'x-collab-session-id': joined.sessionId ?? '' },
+          {
+            agentId: 7,
+            text: 'remote prompt',
+            source: 'remote-user',
+          },
+        );
+        await postJsonWithHeaders(
+          `${backendUrl}/rooms/${created.roomId}/event`,
+          { 'x-collab-session-id': created.sessionId ?? '' },
+          {
+            type: 'agentStatus',
+            id: 7,
+            status: 'waiting',
+          },
+        );
+
+        const sharedPrompt = await sharedPromptPromise;
+        assert.deepEqual(sharedPrompt, {
+          type: 'sharedPrompt',
+          prompt: {
+            agentId: 7,
+            text: 'remote prompt',
+            source: 'remote-user',
+          },
+        });
+
+        const roomEvent = await roomEventPromise;
+        assert.deepEqual(roomEvent, {
+          type: 'roomEvent',
+          roomId: created.roomId,
+          event: {
+            type: 'agentStatus',
+            id: 7,
+            status: 'waiting',
+          },
+        });
+
+        const chatPromise = waitForMessage(hostSocket);
+        const postedChatResponse = await postJsonWithHeaders<{
+          type: 'chatMessage';
+          channel: 'room' | 'global';
+          text: string;
+          authorId: string;
+          authorLabel: string;
+          roomId?: string;
+        }>(
+          `${backendUrl}/rooms/${created.roomId}/chat`,
+          { 'x-collab-session-id': joined.sessionId ?? '' },
+          {
+            channel: 'room',
+            text: 'hello room',
+          },
+        );
+        assert.equal(postedChatResponse.type, 'chatMessage');
+        assert.equal(postedChatResponse.text, 'hello room');
+        assert.equal(postedChatResponse.roomId, created.roomId);
+        assert.notEqual(postedChatResponse.authorId, created.sessionId);
+        assert.deepEqual(await chatPromise, {
+          type: 'chatMessage',
+          message: {
+            type: 'chatMessage',
+            channel: 'room',
+            text: 'hello room',
+            roomId: created.roomId,
+            authorId: postedChatResponse.authorId,
+            authorLabel: 'Guest User',
+          },
+        });
+
+        await postJsonWithHeaders(
+          `${backendUrl}/rooms/${created.roomId}/call/join`,
+          { 'x-collab-session-id': created.sessionId ?? '' },
+          {
+            scope: 'room',
+            roomId: created.roomId,
+          },
+        );
+        await postJsonWithHeaders(
+          `${backendUrl}/rooms/${created.roomId}/call/join`,
+          { 'x-collab-session-id': joined.sessionId ?? '' },
+          {
+            scope: 'room',
+            roomId: created.roomId,
+          },
+        );
+        const callSignalPromise = waitForMessage(hostSocket);
+        await postJsonWithHeaders(
+          `${backendUrl}/rooms/${created.roomId}/call/signal`,
+          { 'x-collab-session-id': joined.sessionId ?? '' },
+          {
+            scope: 'room',
+            roomId: created.roomId,
+            payload: { type: 'offer', sdp: 'fake-offer' },
+          },
+        );
+        assert.deepEqual(await callSignalPromise, {
+          type: 'callSignal',
+          signal: {
+            scope: 'room',
+            roomId: created.roomId,
+            payload: { type: 'offer', sdp: 'fake-offer' },
+          },
+        });
+
+        hostSocket.terminate();
+        guestSocket.terminate();
+        await Promise.all([waitForClose(hostSocket), waitForClose(guestSocket)]);
+      } finally {
+        await server.stop();
+      }
+    },
+  );
+
+  await run('removes disconnected sessions from room presence and call membership', async () => {
+    const server = await startCollabServer({ port: 0 });
+    try {
+      const backendUrl = createBackendUrl(server.port);
+      const created = await postJson<{
+        roomId: string;
+        role: 'host' | 'guest';
+        sessionId?: string;
+      }>(`${backendUrl}/rooms/__new__`);
+      const joined = await postJson<{
+        roomId: string;
+        role: 'host' | 'guest';
+        sessionId?: string;
+      }>(`${backendUrl}/rooms/${created.roomId}/join`);
+      assert.ok(created.sessionId);
+      assert.ok(joined.sessionId);
+
+      await postJsonWithHeaders(
+        `${backendUrl}/rooms/${created.roomId}/snapshot`,
+        { 'x-collab-session-id': created.sessionId ?? '' },
+        {
+          agents: [],
+          layout: { version: 1 },
+        },
+      );
+
+      const guestSocket = new WebSocket(
+        `${backendUrl.replace('http://', 'ws://')}/rooms/${created.roomId}/ws?sessionId=${joined.sessionId}`,
+      );
+      await waitForOpen(guestSocket);
+
+      await postJsonWithHeaders(
+        `${backendUrl}/rooms/${created.roomId}/call/join`,
+        { 'x-collab-session-id': joined.sessionId ?? '' },
+        {
+          scope: 'room',
+          roomId: created.roomId,
+        },
+      );
+
+      guestSocket.close();
+      await waitForClose(guestSocket);
+
+      const staleSessionResponse = await fetch(`${backendUrl}/rooms/${created.roomId}/chat`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-collab-session-id': joined.sessionId ?? '',
+        },
+        body: JSON.stringify({ channel: 'room', text: 'still here?' }),
+      });
+      assert.equal(staleSessionResponse.status, 403);
+    } finally {
+      await server.stop();
+    }
+  });
+}
+
+void main();

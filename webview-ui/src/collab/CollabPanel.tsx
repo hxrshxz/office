@@ -1,4 +1,13 @@
-import type { CollabMirroredAgent, CollabParticipant, CollabRole } from './types.js';
+import React from 'react';
+
+import type {
+  CollabInviteMetadata,
+  CollabMirroredAgent,
+  CollabParticipant,
+  CollabRole,
+  EasyCollabPanelMode,
+  LocalCollabServerStatus,
+} from './types.js';
 
 interface CollabPanelProps {
   isOpen: boolean;
@@ -9,10 +18,26 @@ interface CollabPanelProps {
   participants: CollabParticipant[];
   displayedAgents: CollabMirroredAgent[];
   sharedLayoutSummary: string | null;
+  panelMode: EasyCollabPanelMode;
+  localServerStatus: LocalCollabServerStatus;
+  invite: CollabInviteMetadata | null;
   onJoinRoomIdChange: (value: string) => void;
   onCreateRoom: () => void;
   onJoinRoom: () => void;
+  onCopyInvite: () => void;
+  onToggleCall: () => void;
+  onToggleChat: () => void;
 }
+
+const buttonStyle: React.CSSProperties = {
+  padding: '5px 10px',
+  fontSize: '20px',
+  background: 'var(--pixel-agent-bg)',
+  color: 'var(--pixel-agent-text)',
+  border: '2px solid var(--pixel-agent-border)',
+  borderRadius: 0,
+  cursor: 'pointer',
+};
 
 export function CollabPanel({
   isOpen,
@@ -23,9 +48,15 @@ export function CollabPanel({
   participants,
   displayedAgents,
   sharedLayoutSummary,
+  panelMode,
+  localServerStatus,
+  invite,
   onJoinRoomIdChange,
   onCreateRoom,
   onJoinRoom,
+  onCopyInvite,
+  onToggleCall,
+  onToggleChat,
 }: CollabPanelProps) {
   if (!isOpen) {
     return null;
@@ -55,6 +86,29 @@ export function CollabPanel({
       {inRoom ? (
         <>
           <div style={{ fontSize: '18px', color: 'var(--pixel-text-dim)' }}>Room: {roomId}</div>
+          {invite ? (
+            <>
+              <div style={{ fontSize: '18px', color: 'var(--pixel-text-dim)' }}>
+                Invite Code: {invite.inviteCode}
+              </div>
+              <div style={{ fontSize: '16px', color: 'var(--pixel-text-dim)' }}>
+                {invite.backendUrl
+                  ? `Backend: ${invite.backendUrl}`
+                  : 'Current invite only works in this VS Code session until a collaboration backend is configured.'}
+              </div>
+            </>
+          ) : null}
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button onClick={onCopyInvite} style={buttonStyle}>
+              Copy Invite
+            </button>
+            <button onClick={onToggleCall} style={buttonStyle}>
+              Call
+            </button>
+            <button onClick={onToggleChat} style={buttonStyle}>
+              Chat
+            </button>
+          </div>
           <div style={{ fontSize: '16px', color: 'var(--pixel-text-dim)' }}>
             {sharedLayoutSummary ??
               'Shared office sync will appear when the host snapshot arrives.'}
@@ -69,7 +123,7 @@ export function CollabPanel({
           <div>
             {displayedAgents.length === 0 ? (
               <div style={{ fontSize: '16px', color: 'var(--pixel-text-dim)' }}>
-                {role === 'guest'
+                {panelMode === 'guest-room'
                   ? 'Waiting for the host to publish shared agent state.'
                   : 'Open an agent to make it available to guests.'}
               </div>
@@ -85,25 +139,21 @@ export function CollabPanel({
         </>
       ) : (
         <>
-          <button
-            onClick={onCreateRoom}
-            style={{
-              padding: '5px 10px',
-              fontSize: '20px',
-              background: 'var(--pixel-agent-bg)',
-              color: 'var(--pixel-agent-text)',
-              border: '2px solid var(--pixel-agent-border)',
-              borderRadius: 0,
-              cursor: 'pointer',
-            }}
-          >
-            Create Room
+          <button onClick={onCreateRoom} style={buttonStyle}>
+            {panelMode === 'starting-local-room'
+              ? 'Starting Collaboration...'
+              : 'Start Collaboration'}
           </button>
+          <div style={{ fontSize: '16px', color: 'var(--pixel-text-dim)' }}>
+            {localServerStatus.status === 'running' && localServerStatus.backendUrl
+              ? `Local server ready: ${localServerStatus.backendUrl}`
+              : 'Start a local room or join with an invite code.'}
+          </div>
           <div style={{ display: 'flex', gap: 6 }}>
             <input
               value={joinRoomId}
               onChange={(event) => onJoinRoomIdChange(event.target.value)}
-              placeholder="Paste room ID"
+              placeholder="Enter room code"
               style={{
                 flex: 1,
                 minWidth: 0,
@@ -120,12 +170,7 @@ export function CollabPanel({
               onClick={onJoinRoom}
               disabled={joinRoomId.trim().length === 0}
               style={{
-                padding: '5px 10px',
-                fontSize: '20px',
-                background: 'var(--pixel-agent-bg)',
-                color: 'var(--pixel-agent-text)',
-                border: '2px solid var(--pixel-agent-border)',
-                borderRadius: 0,
+                ...buttonStyle,
                 cursor: joinRoomId.trim().length > 0 ? 'pointer' : 'default',
                 opacity: joinRoomId.trim().length > 0 ? 1 : 0.5,
               }}

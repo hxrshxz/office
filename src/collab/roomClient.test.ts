@@ -93,6 +93,26 @@ async function main(): Promise<void> {
       client.dispose();
     });
 
+    await run('recreates transport selection after the backend URL changes', async () => {
+      const firstClient = createRoomClient({ backendUrl: undefined, fetch: undefined });
+
+      assert.equal(firstClient.getTransportInfo().kind, 'in-process');
+
+      const { fetch } = createFetchStub(async () => createResponse({ json: {} }));
+      const secondClient = createRoomClient({
+        backendUrl: 'http://127.0.0.1:8787',
+        fetch,
+      });
+
+      assert.deepEqual(secondClient.getTransportInfo(), {
+        kind: 'websocket',
+        backendUrl: 'http://127.0.0.1:8787',
+      });
+
+      firstClient.dispose();
+      secondClient.dispose();
+    });
+
     await run(
       'falls back to in-process transport when backend URL lacks fetch support',
       async () => {
@@ -137,6 +157,37 @@ async function main(): Promise<void> {
       });
 
       await client.createRoom();
+      assert.equal(sockets.length, 1);
+      client.dispose();
+    });
+
+    await run('uses one configured HTTP base URL for fetch and websocket endpoints', async () => {
+      const { fetch, calls } = createFetchStub(async (call) => {
+        if (call.url.endsWith('/rooms/__new__')) {
+          return createResponse({
+            json: { roomId: 'backend-room', role: 'host' satisfies CollabRoomSession['role'] },
+          });
+        }
+        return createResponse({ json: {} });
+      });
+
+      const sockets: MockWebSocket[] = [];
+      const webSocketFactory: CollaborationWebSocketFactory = (url) => {
+        assert.equal(url, 'ws://collab.test/rooms/backend-room/ws');
+        const socket = new MockWebSocket();
+        sockets.push(socket);
+        return socket;
+      };
+
+      const client = createRoomClient({
+        backendUrl: 'http://collab.test',
+        fetch,
+        webSocketFactory,
+      });
+
+      await client.createRoom();
+
+      assert.equal(calls[0]?.url, 'http://collab.test/rooms/__new__');
       assert.equal(sockets.length, 1);
       client.dispose();
     });

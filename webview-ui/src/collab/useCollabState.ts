@@ -1,12 +1,48 @@
 import { useCallback, useEffect, useState } from 'react';
 
-import type { CollabMirroredAgent, CollabParticipant, CollabState } from './types.js';
+import type {
+  CollabMirroredAgent,
+  CollabParticipant,
+  CollabState,
+  EasyCollabPanelMode,
+} from './types.js';
 
 interface UseCollabStateOptions {
   collabState: CollabState;
   localAgents: CollabMirroredAgent[];
   onCreateRoom: () => void;
-  onJoinRoom: (roomId: string) => void;
+  onJoinRoom: (request: { roomId: string; backendUrl?: string }) => void;
+}
+
+const ROOM_LINE_PREFIX = 'Room:';
+const BACKEND_LINE_PREFIX = 'Backend:';
+
+export function resolveJoinRoomRequest(
+  input: string,
+): { roomId: string; backendUrl?: string } | null {
+  const trimmedInput = input.trim();
+  if (!trimmedInput) {
+    return null;
+  }
+
+  const inviteLines = trimmedInput.split(/\r?\n/).map((line) => line.trim());
+  const roomLine = inviteLines.find((line) => line.startsWith(ROOM_LINE_PREFIX));
+  const backendLine = inviteLines.find((line) => line.startsWith(BACKEND_LINE_PREFIX));
+
+  if (!roomLine) {
+    return trimmedInput.includes('\n') ? null : { roomId: trimmedInput };
+  }
+
+  const roomId = roomLine.slice(ROOM_LINE_PREFIX.length).trim();
+  if (!roomId) {
+    return null;
+  }
+
+  const backendUrl = backendLine?.slice(BACKEND_LINE_PREFIX.length).trim();
+  return {
+    roomId,
+    ...(backendUrl ? { backendUrl } : {}),
+  };
 }
 
 export function useCollabState({
@@ -32,6 +68,15 @@ export function useCollabState({
         : [];
 
   const displayedAgents = collabState.role === 'guest' ? collabState.mirroredAgents : localAgents;
+  const panelMode: EasyCollabPanelMode = collabState.roomId
+    ? collabState.role === 'guest'
+      ? 'guest-room'
+      : 'host-room'
+    : collabState.localServerStatus.status === 'starting'
+      ? 'starting-local-room'
+      : joinRoomId.trim().length > 0
+        ? 'join-ready'
+        : 'disconnected';
 
   const handleCreateRoom = useCallback(() => {
     setIsOpen(true);
@@ -39,12 +84,12 @@ export function useCollabState({
   }, [onCreateRoom]);
 
   const handleJoinRoom = useCallback(() => {
-    const trimmedRoomId = joinRoomId.trim();
-    if (!trimmedRoomId) {
+    const joinRequest = resolveJoinRoomRequest(joinRoomId);
+    if (!joinRequest) {
       return;
     }
     setIsOpen(true);
-    onJoinRoom(trimmedRoomId);
+    onJoinRoom(joinRequest);
   }, [joinRoomId, onJoinRoom]);
 
   const toggleOpen = useCallback(() => {
@@ -59,8 +104,11 @@ export function useCollabState({
     isOpen,
     joinRoomId,
     participants,
+    panelMode,
     setJoinRoomId,
     sharedLayout: collabState.sharedLayout,
+    invite: collabState.invite,
+    localServerStatus: collabState.localServerStatus,
     toggleOpen,
     handleCreateRoom,
     handleJoinRoom,

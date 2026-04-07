@@ -123,6 +123,30 @@ Characters are based on the amazing work of [JIK-A-4, Metro City](https://jik-a-
 - **Claude transcript sessions**: `~/.claude/projects/...`
 - **OpenCode sessions**: created through the local OpenCode server and attached into the VS Code terminal flow
 
+## LiveKit Shared Calls
+
+Pixel Agents includes a minimal LiveKit browser companion page for audio and screen share. The practical shared path is room-based: both users run Pixel Agents locally, and both use the same collab room id.
+
+1. Add the same LiveKit config on both machines in `~/.pixel-agents/config.json`:
+
+```json
+{
+  "livekit": {
+    "apiKey": "API...",
+    "apiSecret": "...",
+    "serverUrl": "wss://your-project.livekit.cloud"
+  }
+}
+```
+
+2. Host creates a collab room in Pixel Agents and shares that room id with the guest.
+3. Guest joins that collab room in Pixel Agents.
+4. Host and guest each click `Call` in the toolbar.
+
+After this change, the call join request reuses the current collab room id automatically, so both companion pages join the same LiveKit room. The call button tooltip also shows the room id that will be used, and the browser companion header shows the final room name after launch.
+
+If you are not in a collab room, the extension still falls back to the default standalone room naming path, but the recommended shared flow is to create or join the same Pixel Agents collab room first.
+
 ## How It Works
 
 Pixel Agents launches OpenCode by default and maps runtime activity into the office view. Claude Code is still supported as a legacy fallback, and Claude transcript files remain part of the current activity-tracking pipeline.

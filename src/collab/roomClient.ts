@@ -1,5 +1,6 @@
 import type { JoinCallOptions, SignalingEnvelope } from '../call/types.js';
 import type { ChatChannel, ChatMessage } from '../chat/types.js';
+import { readConfig } from '../configPersistence.js';
 import type { OfficeEvent } from '../types.js';
 import type {
   CollaborationTransportInfo,
@@ -46,7 +47,14 @@ type BackendSocketMessage =
 
 function getDefaultBackendUrl(): string | undefined {
   const value = process.env.PIXEL_AGENTS_COLLAB_URL?.trim();
-  return value && value.length > 0 ? value : undefined;
+  if (value && value.length > 0) {
+    return value;
+  }
+  const collabConfig = readConfig().collab;
+  if (collabConfig?.mode !== 'internet') {
+    return undefined;
+  }
+  return collabConfig.backendUrl;
 }
 
 function getDefaultFetch(): typeof globalThis.fetch | undefined {
@@ -64,10 +72,11 @@ async function postJson<TResponse>(
   fetchImpl: typeof globalThis.fetch,
   url: string,
   body?: unknown,
+  headers?: Record<string, string>,
 ): Promise<TResponse> {
   const response = await fetchImpl(url, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) {
@@ -77,6 +86,23 @@ async function postJson<TResponse>(
     return undefined as TResponse;
   }
   return (await response.json()) as TResponse;
+}
+
+function normalizeBackendUrl(rawUrl: string): string {
+  return rawUrl.endsWith('/') ? rawUrl.slice(0, -1) : rawUrl;
+}
+
+function toWebSocketUrl(httpOrWsUrl: string, pathName: string, sessionId?: string): string {
+  const url = new URL(pathName, normalizeBackendUrl(httpOrWsUrl) + '/');
+  if (url.protocol === 'http:') {
+    url.protocol = 'ws:';
+  } else if (url.protocol === 'https:') {
+    url.protocol = 'wss:';
+  }
+  if (sessionId) {
+    url.searchParams.set('sessionId', sessionId);
+  }
+  return url.toString();
 }
 
 class InProcessRoomClient implements RoomClient {
@@ -389,7 +415,9 @@ class BackendRoomClient implements RoomClient {
     private readonly backendUrl: string,
     private readonly fetchImpl: typeof globalThis.fetch,
     private readonly webSocketFactory: ((url: string) => CollaborationWebSocket) | null,
-  ) {}
+  ) {
+    this.backendUrl = normalizeBackendUrl(backendUrl);
+  }
 
   getTransportInfo(): CollaborationTransportInfo {
     return { kind: 'websocket', backendUrl: this.backendUrl };
@@ -421,6 +449,7 @@ class BackendRoomClient implements RoomClient {
       this.fetchImpl,
       `${this.backendUrl}/rooms/${this.session.roomId}/snapshot`,
       snapshot,
+      this.getSessionHeaders(),
     );
     this.latestRoomSnapshot = {
       roomId: this.session.roomId,
@@ -436,7 +465,12 @@ class BackendRoomClient implements RoomClient {
     if (!this.session) {
       return;
     }
-    await postJson(this.fetchImpl, `${this.backendUrl}/rooms/${this.session.roomId}/event`, event);
+    await postJson(
+      this.fetchImpl,
+      `${this.backendUrl}/rooms/${this.session.roomId}/event`,
+      event,
+      this.getSessionHeaders(),
+    );
   }
 
   registerHostPromptHandler(
@@ -457,6 +491,7 @@ class BackendRoomClient implements RoomClient {
         text,
         source,
       },
+      this.getSessionHeaders(),
     );
   }
 
@@ -468,6 +503,7 @@ class BackendRoomClient implements RoomClient {
       this.fetchImpl,
       `${this.backendUrl}/rooms/${this.session.roomId}/chat`,
       { channel, text },
+      this.getSessionHeaders(),
     );
   }
 
@@ -488,6 +524,7 @@ class BackendRoomClient implements RoomClient {
       this.fetchImpl,
       `${this.backendUrl}/rooms/${this.session.roomId}/call/join`,
       options,
+      this.getSessionHeaders(),
     );
   }
 
@@ -499,6 +536,7 @@ class BackendRoomClient implements RoomClient {
       this.fetchImpl,
       `${this.backendUrl}/rooms/${this.session.roomId}/call/leave`,
       options,
+      this.getSessionHeaders(),
     );
   }
 
@@ -510,6 +548,7 @@ class BackendRoomClient implements RoomClient {
       this.fetchImpl,
       `${this.backendUrl}/rooms/${this.session.roomId}/call/signal`,
       signal,
+      this.getSessionHeaders(),
     );
   }
 
@@ -561,7 +600,9 @@ class BackendRoomClient implements RoomClient {
       return;
     }
     this.socket?.close();
-    this.socket = this.webSocketFactory(`${this.backendUrl}/rooms/${this.session.roomId}/ws`);
+    this.socket = this.webSocketFactory(
+      toWebSocketUrl(this.backendUrl, `/rooms/${this.session.roomId}/ws`, this.session.sessionId),
+    );
     this.socket.onmessage = (event) => {
       let message: BackendSocketMessage | null = null;
       try {
@@ -610,6 +651,13 @@ class BackendRoomClient implements RoomClient {
         );
       }
     };
+  }
+
+  private getSessionHeaders(): Record<string, string> | undefined {
+    if (!this.session?.sessionId) {
+      return undefined;
+    }
+    return { 'x-collab-session-id': this.session.sessionId };
   }
 }
 

@@ -1,7 +1,9 @@
 import { useState } from 'react';
 
+import type { CollabConfig } from '../collab/types.js';
 import { isSoundEnabled, setSoundEnabled } from '../notificationSound.js';
 import { vscode } from '../vscodeApi.js';
+import { buildCollabSettingsMessage } from './settingsModalMessage.js';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -11,6 +13,7 @@ interface SettingsModalProps {
   alwaysShowOverlay: boolean;
   onToggleAlwaysShowOverlay: () => void;
   externalAssetDirectories: string[];
+  collabConfig?: CollabConfig;
   watchAllSessions: boolean;
   onToggleWatchAllSessions: () => void;
   subagentDisplay: string;
@@ -40,6 +43,7 @@ export function SettingsModal({
   alwaysShowOverlay,
   onToggleAlwaysShowOverlay,
   externalAssetDirectories,
+  collabConfig,
   watchAllSessions,
   onToggleWatchAllSessions,
   subagentDisplay,
@@ -47,6 +51,8 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [hovered, setHovered] = useState<string | null>(null);
   const [soundLocal, setSoundLocal] = useState(isSoundEnabled);
+  const [collabMode, setCollabMode] = useState<'local' | 'internet'>(collabConfig?.mode ?? 'local');
+  const [collabBackendUrl, setCollabBackendUrl] = useState(collabConfig?.backendUrl ?? '');
 
   if (!isOpen) return null;
 
@@ -213,6 +219,84 @@ export function SettingsModal({
             </button>
           </div>
         ))}
+        <div style={{ padding: '6px 10px', borderTop: '1px solid var(--pixel-border)' }}>
+          <div style={{ fontSize: '20px', color: 'rgba(255, 255, 255, 0.9)', marginBottom: 6 }}>
+            Collaboration
+          </div>
+          <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+            <button
+              onClick={() => {
+                setCollabMode('local');
+                vscode.postMessage(
+                  buildCollabSettingsMessage(collabConfig ?? {}, {
+                    mode: 'local',
+                    backendUrl: collabBackendUrl.trim(),
+                  }),
+                );
+              }}
+              style={{
+                ...menuItemBase,
+                width: 'auto',
+                padding: '4px 8px',
+                background: collabMode === 'local' ? 'rgba(255, 255, 255, 0.08)' : 'transparent',
+              }}
+            >
+              Local
+            </button>
+            <button
+              onClick={() => {
+                setCollabMode('internet');
+                vscode.postMessage(
+                  buildCollabSettingsMessage(collabConfig ?? {}, {
+                    mode: 'internet',
+                    backendUrl: collabBackendUrl.trim(),
+                  }),
+                );
+              }}
+              style={{
+                ...menuItemBase,
+                width: 'auto',
+                padding: '4px 8px',
+                background: collabMode === 'internet' ? 'rgba(255, 255, 255, 0.08)' : 'transparent',
+              }}
+            >
+              Internet
+            </button>
+          </div>
+          <label
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+              fontSize: '18px',
+              color: 'rgba(255, 255, 255, 0.7)',
+            }}
+          >
+            <span>Remote Backend URL</span>
+            <input
+              value={collabBackendUrl}
+              onChange={(event) => {
+                const value = event.target.value;
+                setCollabBackendUrl(value);
+                vscode.postMessage(
+                  buildCollabSettingsMessage(collabConfig ?? {}, {
+                    mode: collabMode,
+                    backendUrl: value.trim(),
+                  }),
+                );
+              }}
+              style={{
+                background: 'var(--pixel-btn-bg)',
+                border: '1px solid var(--pixel-border)',
+                borderRadius: 0,
+                padding: '6px 8px',
+                color: 'var(--pixel-text)',
+                fontSize: '18px',
+                fontFamily: 'FS Pixel Sans, sans-serif',
+              }}
+            />
+          </label>
+        </div>
         <button
           onClick={() => {
             const newVal = !isSoundEnabled();

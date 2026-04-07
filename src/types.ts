@@ -1,6 +1,7 @@
 import type * as vscode from 'vscode';
 
 import type { CallScope } from './call/types.js';
+import type { CollabInviteMetadata } from './collab/inviteMetadata.js';
 import type { CollabRoomRole } from './collab/types.js';
 import type { SpeechBridgeBootstrapState } from './speech/types.js';
 
@@ -154,6 +155,10 @@ export interface SettingsLoadedMessage {
   alwaysShowLabels?: boolean;
   subagentDisplay?: string;
   externalAssetDirectories?: string[];
+  collab?: {
+    mode?: 'local' | 'internet';
+    backendUrl?: string;
+  };
   speechBridge?: SpeechBridgeBootstrapState;
   capabilities?: {
     collab?: {
@@ -168,6 +173,7 @@ export interface CollabRoomStateMessage {
   type: 'collabRoomState';
   roomId: string;
   role: CollabRoomRole;
+  invite?: CollabInviteMetadata;
 }
 
 export interface CollabRoomSnapshotMessage {

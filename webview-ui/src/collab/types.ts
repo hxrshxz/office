@@ -1,6 +1,31 @@
 import type { OfficeLayout } from '../office/types.js';
 
 export type CollabRole = 'host' | 'guest';
+export type EasyCollabPanelMode =
+  | 'disconnected'
+  | 'starting-local-room'
+  | 'host-room'
+  | 'join-ready'
+  | 'guest-room';
+
+export interface LocalCollabServerStatus {
+  status: 'stopped' | 'starting' | 'running' | 'stopping' | 'error';
+  backendUrl: string | null;
+  errorMessage?: string;
+}
+
+export interface CollabInviteMetadata {
+  roomId: string;
+  inviteCode: string;
+  shareTarget: 'room';
+  backendUrl?: string;
+  shareText: string;
+}
+
+export interface CollabConfig {
+  mode?: 'local' | 'internet';
+  backendUrl?: string;
+}
 
 export interface CollabParticipant {
   id: string;
@@ -33,12 +58,23 @@ export interface CollabState {
   participants: CollabParticipant[];
   mirroredAgents: CollabMirroredAgent[];
   sharedLayout: OfficeLayout | null;
+  invite: CollabInviteMetadata | null;
+  localServerStatus: LocalCollabServerStatus;
+  config: CollabConfig;
 }
 
 export interface CollabRoomStateMessage {
   type: 'collabRoomState';
   roomId: string;
   role: CollabRole;
+  invite?: CollabInviteMetadata;
+}
+
+export interface LocalCollabServerStatusMessage {
+  type: 'localCollabServerStatus';
+  status: LocalCollabServerStatus['status'];
+  backendUrl: string | null;
+  errorMessage?: string;
 }
 
 export interface CollabRoomSnapshotMessage {
@@ -95,7 +131,8 @@ export type CollabMessage =
   | CollabRoomLeftMessage
   | CollabRoomEventMessage
   | CollabRoomSnapshotMessage
-  | CollabRoomStateMessage;
+  | CollabRoomStateMessage
+  | LocalCollabServerStatusMessage;
 
 export const initialCollabState: CollabState = {
   roomsAvailable: false,
@@ -104,4 +141,12 @@ export const initialCollabState: CollabState = {
   participants: [],
   mirroredAgents: [],
   sharedLayout: null,
+  invite: null,
+  localServerStatus: {
+    status: 'stopped',
+    backendUrl: null,
+  },
+  config: {
+    mode: 'local',
+  },
 };
