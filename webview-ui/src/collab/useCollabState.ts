@@ -68,6 +68,9 @@ export function useCollabState({
         : [];
 
   const displayedAgents = collabState.role === 'guest' ? collabState.mirroredAgents : localAgents;
+  const callReadiness = collabState.roomId
+    ? (collabState.roomCallReadiness[collabState.roomId] ?? 'unknown')
+    : 'unknown';
   const panelMode: EasyCollabPanelMode = collabState.roomId
     ? collabState.role === 'guest'
       ? 'guest-room'
@@ -105,6 +108,7 @@ export function useCollabState({
     joinRoomId,
     participants,
     panelMode,
+    callReadiness,
     setJoinRoomId,
     sharedLayout: collabState.sharedLayout,
     invite: collabState.invite,

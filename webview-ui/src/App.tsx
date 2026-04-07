@@ -11,7 +11,7 @@ import { useCollabState } from './collab/useCollabState.js';
 import { BottomToolbar } from './components/BottomToolbar.js';
 import { ChangelogModal } from './components/ChangelogModal.js';
 import { DebugView } from './components/DebugView.js';
-import { buildCollabSettingsMessage } from './components/settingsModalMessage.js';
+import { buildSettingsMessage } from './components/settingsModalMessage.js';
 import { VersionIndicator } from './components/VersionIndicator.js';
 import { ZoomControls } from './components/ZoomControls.js';
 import {
@@ -173,6 +173,7 @@ function App() {
     alwaysShowLabels,
     subagentDisplay,
     voicePromptAvailable,
+    livekitConfig,
     collabRoomRole,
     collabState,
   } = useExtensionMessages(getOfficeState, editor.setLastSavedLayout, isEditDirty);
@@ -381,10 +382,13 @@ function App() {
         (collabState.config.mode !== 'internet' || collabState.config.backendUrl !== backendUrl)
       ) {
         vscode.postMessage(
-          buildCollabSettingsMessage(collabState.config, {
-            mode: 'internet',
-            backendUrl,
-          }),
+          buildSettingsMessage(
+            {
+              mode: 'internet',
+              backendUrl,
+            },
+            livekitConfig ?? {},
+          ),
         );
       }
       vscode.postMessage({ type: 'collabJoinRoom', roomId });
@@ -562,6 +566,7 @@ function App() {
         workspaceFolders={workspaceFolders}
         externalAssetDirectories={externalAssetDirectories}
         collabConfig={collabState.config}
+        livekitConfig={livekitConfig}
         watchAllSessions={watchAllSessions}
         onToggleWatchAllSessions={() => {
           const newVal = !watchAllSessions;
@@ -618,6 +623,7 @@ function App() {
         displayedAgents={collabPanel.displayedAgents}
         sharedLayoutSummary={sharedLayoutSummary}
         panelMode={collabPanel.panelMode}
+        callReadiness={collabPanel.callReadiness}
         localServerStatus={collabPanel.localServerStatus}
         invite={collabPanel.invite}
         onJoinRoomIdChange={collabPanel.setJoinRoomId}

@@ -1,5 +1,6 @@
 import React from 'react';
 
+import type { RoomCallReadiness } from '../call/useCallState.js';
 import type {
   CollabInviteMetadata,
   CollabMirroredAgent,
@@ -21,6 +22,7 @@ interface CollabPanelProps {
   panelMode: EasyCollabPanelMode;
   localServerStatus: LocalCollabServerStatus;
   invite: CollabInviteMetadata | null;
+  callReadiness: RoomCallReadiness;
   onJoinRoomIdChange: (value: string) => void;
   onCreateRoom: () => void;
   onJoinRoom: () => void;
@@ -51,6 +53,7 @@ export function CollabPanel({
   panelMode,
   localServerStatus,
   invite,
+  callReadiness,
   onJoinRoomIdChange,
   onCreateRoom,
   onJoinRoom,
@@ -109,6 +112,22 @@ export function CollabPanel({
               Chat
             </button>
           </div>
+          <div style={{ fontSize: '16px', color: 'var(--pixel-text-dim)' }}>
+            {role === 'host'
+              ? callReadiness === 'host-ready'
+                ? 'Host ready'
+                : callReadiness === 'host-not-configured'
+                  ? 'Host not configured'
+                  : 'Waiting for host'
+              : callReadiness === 'guest-can-join-via-host'
+                ? 'Join via host'
+                : 'Waiting for host'}
+          </div>
+          {role === 'host' && callReadiness === 'host-not-configured' ? (
+            <div style={{ fontSize: '16px', color: 'var(--pixel-text-dim)' }}>
+              Configure LiveKit in Settings to enable room calls.
+            </div>
+          ) : null}
           <div style={{ fontSize: '16px', color: 'var(--pixel-text-dim)' }}>
             {sharedLayoutSummary ??
               'Shared office sync will appear when the host snapshot arrives.'}

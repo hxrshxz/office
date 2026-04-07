@@ -1,5 +1,6 @@
 import type { JoinCallOptions, SignalingEnvelope } from '../call/types.js';
 import type { ChatChannel, ChatMessage } from '../chat/types.js';
+import type { LiveKitTokenIssuer, LiveKitTokenResponse } from '../livekit/types.js';
 import type { OfficeEvent } from '../types.js';
 
 export type LocalCollabServerStatus = 'stopped' | 'starting' | 'running' | 'stopping' | 'error';
@@ -81,6 +82,56 @@ export interface SharedPromptEnvelope {
   source: SharedPromptSource;
 }
 
+export interface LiveKitTokenRequestMessage {
+  type: 'liveKitTokenRequest';
+  roomId: string;
+  callScope: 'room';
+  participantIdentity: string;
+  participantName?: string;
+  requestId: string;
+}
+
+export interface LiveKitTokenSuccessResponseMessage {
+  type: 'liveKitTokenResponse';
+  roomId: string;
+  requestId: string;
+  ok: true;
+  token: string;
+  serverUrl: string;
+  roomName: string;
+  expiresAt: string;
+  issuedBy: LiveKitTokenIssuer;
+}
+
+export interface LiveKitTokenErrorResponseMessage {
+  type: 'liveKitTokenResponse';
+  roomId: string;
+  requestId: string;
+  ok: false;
+  error: string;
+  issuedBy?: LiveKitTokenIssuer;
+}
+
+export type LiveKitTokenResponseMessage =
+  | LiveKitTokenSuccessResponseMessage
+  | LiveKitTokenErrorResponseMessage;
+
+export interface RequestLiveKitTokenOptions {
+  roomId: string;
+  callScope: 'room';
+  participantIdentity: string;
+  participantName?: string;
+}
+
+export interface ManagedLiveKitTokenRequest {
+  roomId: string;
+  callScope: 'room';
+  participantIdentity: string;
+  participantName?: string;
+}
+
+export type ManagedLiveKitTokenResponse = LiveKitTokenResponse;
+
 export interface InProcessCollaborationTransportInfo {
   kind: 'in-process';
 }
@@ -122,6 +173,13 @@ export interface RoomClient {
     handler: (agentId: number, text: string, source: SharedPromptSource) => Promise<void>,
   ): void;
   sendSharedPrompt(agentId: number, text: string, source: SharedPromptSource): Promise<void>;
+  registerLiveKitTokenRequestHandler(
+    handler: (request: LiveKitTokenRequestMessage) => Promise<LiveKitTokenResponseMessage>,
+  ): void;
+  sendLiveKitTokenResponse(response: LiveKitTokenResponseMessage): Promise<void>;
+  requestLiveKitToken(
+    request: RequestLiveKitTokenOptions,
+  ): Promise<LiveKitTokenSuccessResponseMessage>;
   sendChatMessage(channel: ChatChannel, text: string): Promise<ChatMessage>;
   subscribeToChat(listener: (message: ChatMessage) => void): { dispose(): void };
   joinCall(options: JoinCallOptions): Promise<void>;

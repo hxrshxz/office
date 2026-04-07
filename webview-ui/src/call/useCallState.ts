@@ -7,7 +7,15 @@ export interface CallState {
   callUrl: string | null;
   roomName: string | null;
   error: string | null;
+  readiness: RoomCallReadiness;
 }
+
+export type RoomCallReadiness =
+  | 'unknown'
+  | 'host-ready'
+  | 'host-not-configured'
+  | 'guest-can-join-via-host'
+  | 'waiting-for-host';
 
 type LiveKitCallStatusMessage = {
   type: 'liveKitCallStatus';
@@ -15,6 +23,7 @@ type LiveKitCallStatusMessage = {
   error?: string;
   url?: string;
   roomName?: string;
+  readiness?: RoomCallReadiness;
 };
 
 export const initialLiveKitCallViewState: CallState = {
@@ -22,6 +31,7 @@ export const initialLiveKitCallViewState: CallState = {
   callUrl: null,
   roomName: null,
   error: null,
+  readiness: 'unknown',
 };
 
 export function applyLiveKitCallStatusMessage(
@@ -37,6 +47,7 @@ export function applyLiveKitCallStatusMessage(
       callUrl: typeof message.url === 'string' ? message.url : null,
       roomName: typeof message.roomName === 'string' ? message.roomName : null,
       error: null,
+      readiness: state.readiness,
     };
   }
   if (message.status === 'left') {
@@ -45,6 +56,7 @@ export function applyLiveKitCallStatusMessage(
       callUrl: null,
       roomName: null,
       error: null,
+      readiness: 'unknown',
     };
   }
   if (message.status === 'error') {
@@ -53,6 +65,15 @@ export function applyLiveKitCallStatusMessage(
       callUrl: null,
       roomName: null,
       error: typeof message.error === 'string' ? message.error : 'Call failed',
+      readiness: state.readiness,
+    };
+  }
+  if (message.status === 'ready') {
+    return {
+      ...state,
+      roomName: typeof message.roomName === 'string' ? message.roomName : state.roomName,
+      error: null,
+      readiness: message.readiness ?? state.readiness,
     };
   }
   return state;
@@ -91,6 +112,7 @@ export function useCallState() {
     callUrl: state.callUrl,
     roomName: state.roomName,
     error: state.error,
+    readiness: state.readiness,
     joinCall,
     leaveCall,
   };

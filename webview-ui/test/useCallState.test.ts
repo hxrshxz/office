@@ -19,12 +19,19 @@ test('liveKitCallStatus joined updates the toolbar call state', () => {
     callUrl: 'http://127.0.0.1:4545?roomName=room-host',
     roomName: 'pixel-agents-global',
     error: null,
+    readiness: 'unknown',
   });
 });
 
 test('liveKitCallStatus left clears the toolbar call state', () => {
   const updated = applyLiveKitCallStatusMessage(
-    { inCall: true, callUrl: 'http://127.0.0.1:4545', roomName: 'room-host', error: 'old error' },
+    {
+      inCall: true,
+      callUrl: 'http://127.0.0.1:4545',
+      roomName: 'room-host',
+      error: 'old error',
+      readiness: 'guest-can-join-via-host',
+    },
     {
       type: 'liveKitCallStatus',
       status: 'left',
@@ -36,6 +43,7 @@ test('liveKitCallStatus left clears the toolbar call state', () => {
     callUrl: null,
     roomName: null,
     error: null,
+    readiness: 'unknown',
   });
 });
 
@@ -51,5 +59,19 @@ test('liveKitCallStatus error surfaces the backend failure', () => {
     callUrl: null,
     roomName: null,
     error: 'Call failed',
+    readiness: 'unknown',
   });
+});
+
+test('liveKitCallStatus ready stores room readiness without clearing room context', () => {
+  const updated = applyLiveKitCallStatusMessage(initialLiveKitCallViewState, {
+    type: 'liveKitCallStatus',
+    status: 'ready',
+    readiness: 'guest-can-join-via-host',
+    roomName: 'room-host',
+  });
+
+  assert.equal(updated.readiness, 'guest-can-join-via-host');
+  assert.equal(updated.roomName, 'room-host');
+  assert.equal(updated.error, null);
 });

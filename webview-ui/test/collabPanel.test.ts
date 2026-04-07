@@ -60,6 +60,7 @@ test('host flow starts local collaboration and shows room actions', () => {
     sharedLayoutSummary: null,
     localServerStatus: { status: 'stopped', backendUrl: null },
     invite: null,
+    callReadiness: 'unknown',
     panelMode: 'disconnected',
     onJoinRoomIdChange: () => {},
     onCreateRoom: () => {
@@ -98,7 +99,9 @@ test('host flow starts local collaboration and shows room actions', () => {
       inviteCode: 'team-sync-demo',
       shareTarget: 'room',
       backendUrl: 'http://127.0.0.1:8787',
+      shareText: 'Room: team-sync-demo',
     },
+    callReadiness: 'host-ready',
     panelMode: 'host-room',
     onJoinRoomIdChange: () => {},
     onCreateRoom: () => {},
@@ -131,6 +134,7 @@ test('guest flow joins the requested room code', () => {
     sharedLayoutSummary: null,
     localServerStatus: { status: 'stopped', backendUrl: null },
     invite: null,
+    callReadiness: 'unknown',
     panelMode: 'join-ready',
     onJoinRoomIdChange: (value: string) => {
       joinRoomId = value;
@@ -161,6 +165,7 @@ test('guest flow joins the requested room code', () => {
     sharedLayoutSummary: null,
     localServerStatus: { status: 'stopped', backendUrl: null },
     invite: null,
+    callReadiness: 'unknown',
     panelMode: 'join-ready',
     onJoinRoomIdChange: (value: string) => {
       joinRoomId = value;
@@ -185,4 +190,95 @@ test('guest flow joins the requested room code', () => {
     type: 'collabJoinRoom',
     roomId: 'team-sync-demo',
   });
+});
+
+test('room call readiness labels reflect host and guest readiness states', () => {
+  const hostReadyView = CollabPanel({
+    isOpen: true,
+    inRoom: true,
+    roomId: 'room-host',
+    role: 'host',
+    joinRoomId: '',
+    participants: [],
+    displayedAgents: [],
+    sharedLayoutSummary: null,
+    panelMode: 'host-room',
+    localServerStatus: { status: 'running', backendUrl: 'http://127.0.0.1:8787' },
+    invite: null,
+    callReadiness: 'host-ready',
+    onJoinRoomIdChange: () => {},
+    onCreateRoom: () => {},
+    onJoinRoom: () => {},
+    onCopyInvite: () => {},
+    onToggleCall: () => {},
+    onToggleChat: () => {},
+  });
+  assert.match(collectText(hostReadyView), /Host ready/);
+
+  const hostMissingView = CollabPanel({
+    isOpen: true,
+    inRoom: true,
+    roomId: 'room-host',
+    role: 'host',
+    joinRoomId: '',
+    participants: [],
+    displayedAgents: [],
+    sharedLayoutSummary: null,
+    panelMode: 'host-room',
+    localServerStatus: { status: 'running', backendUrl: 'http://127.0.0.1:8787' },
+    invite: null,
+    callReadiness: 'host-not-configured',
+    onJoinRoomIdChange: () => {},
+    onCreateRoom: () => {},
+    onJoinRoom: () => {},
+    onCopyInvite: () => {},
+    onToggleCall: () => {},
+    onToggleChat: () => {},
+  });
+  assert.match(collectText(hostMissingView), /Host not configured/);
+  assert.match(collectText(hostMissingView), /Configure LiveKit in Settings/);
+
+  const guestReadyView = CollabPanel({
+    isOpen: true,
+    inRoom: true,
+    roomId: 'room-host',
+    role: 'guest',
+    joinRoomId: '',
+    participants: [],
+    displayedAgents: [],
+    sharedLayoutSummary: null,
+    panelMode: 'guest-room',
+    localServerStatus: { status: 'stopped', backendUrl: null },
+    invite: null,
+    callReadiness: 'guest-can-join-via-host',
+    onJoinRoomIdChange: () => {},
+    onCreateRoom: () => {},
+    onJoinRoom: () => {},
+    onCopyInvite: () => {},
+    onToggleCall: () => {},
+    onToggleChat: () => {},
+  });
+  assert.match(collectText(guestReadyView), /Join via host/);
+
+  const guestWaitingView = CollabPanel({
+    isOpen: true,
+    inRoom: true,
+    roomId: 'room-host',
+    role: 'guest',
+    joinRoomId: '',
+    participants: [],
+    displayedAgents: [],
+    sharedLayoutSummary: null,
+    panelMode: 'guest-room',
+    localServerStatus: { status: 'stopped', backendUrl: null },
+    invite: null,
+    callReadiness: 'waiting-for-host',
+    onJoinRoomIdChange: () => {},
+    onCreateRoom: () => {},
+    onJoinRoom: () => {},
+    onCopyInvite: () => {},
+    onToggleCall: () => {},
+    onToggleChat: () => {},
+  });
+  assert.match(collectText(guestWaitingView), /Waiting for host/);
 });

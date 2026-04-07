@@ -64,7 +64,7 @@ import {
 import type { LayoutWatcher } from './layoutPersistence.js';
 import { readLayoutFromFile, watchLayoutFile, writeLayoutToFile } from './layoutPersistence.js';
 import { startCallServer, stopCallServer } from './livekit/callServer.js';
-import { generateToken } from './livekit/tokenService.js';
+import { generateToken, getLiveKitConfig } from './livekit/tokenService.js';
 import type { CallServerInfo, LiveKitTokenResponse } from './livekit/types.js';
 import type { OpenCodeOfficeEvent } from './openCodeActivitySource.js';
 import { OpenCodeActivitySource } from './openCodeActivitySource.js';
@@ -250,15 +250,16 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           ? await this.roomClient.createRoom({ roomId: activeSession.roomId })
           : await this.roomClient.joinRoom(activeSession.roomId);
       if (this.collabRoomSession.role === 'host') {
-        this.roomClient.registerHostPromptHandler((agentId, text, source) =>
-          this.deliverPrompt(agentId, text, source),
-        );
+        this.registerHostCollabHandlers();
       }
       this.subscribeToRoomChat();
       this.subscribeToRoomState();
       this.postCollabRoomState();
       if (this.collabRoomSession.role === 'host') {
         await this.publishCollabSnapshot();
+        await this.publishRoomCallReadiness();
+      } else {
+        this.postLiveKitCallReadiness('waiting-for-host', this.collabRoomSession.roomId);
       }
     } catch {
       await this.clearCollabRoomState();
@@ -377,6 +378,16 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     });
     this.roomEventSubscription?.dispose();
     this.roomEventSubscription = this.roomClient.subscribeToRoomEvents((message) => {
+      if (message.event.type === 'liveKitCallReadiness') {
+        const readiness =
+          message.event.readiness === 'host-ready' ? 'guest-can-join-via-host' : 'waiting-for-host';
+        void this.webview?.postMessage({
+          type: 'liveKitCallStatus',
+          status: 'ready',
+          readiness,
+          roomName: message.roomId,
+        });
+      }
       void this.webview?.postMessage({
         type: 'collabRoomEvent',
         roomId: message.roomId,
@@ -387,13 +398,12 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
 
   private async createCollabRoom(): Promise<void> {
     this.collabRoomSession = await this.roomClient.createRoom();
-    this.roomClient.registerHostPromptHandler((agentId, text, source) =>
-      this.deliverPrompt(agentId, text, source),
-    );
+    this.registerHostCollabHandlers();
     this.subscribeToRoomChat();
     this.subscribeToRoomState();
     this.postCollabRoomState();
     await this.publishCollabSnapshot();
+    await this.publishRoomCallReadiness();
   }
 
   private async joinCollabRoom(roomId: string): Promise<void> {
@@ -401,6 +411,69 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     this.subscribeToRoomChat();
     this.subscribeToRoomState();
     this.postCollabRoomState();
+    this.postLiveKitCallReadiness('waiting-for-host', roomId);
+  }
+
+  private registerHostCollabHandlers(): void {
+    this.roomClient.registerHostPromptHandler((agentId, text, source) =>
+      this.deliverPrompt(agentId, text, source),
+    );
+    this.roomClient.registerLiveKitTokenRequestHandler(async (request) => {
+      try {
+        const token = await generateToken({
+          roomName: request.roomId,
+          participantIdentity: request.participantIdentity,
+          participantName: request.participantName,
+        });
+        return {
+          type: 'liveKitTokenResponse',
+          roomId: request.roomId,
+          requestId: request.requestId,
+          ok: true,
+          token: token.token,
+          serverUrl: token.serverUrl,
+          roomName: token.roomName,
+          expiresAt: token.expiresAt,
+          issuedBy: token.issuedBy,
+        };
+      } catch (error) {
+        return {
+          type: 'liveKitTokenResponse',
+          roomId: request.roomId,
+          requestId: request.requestId,
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    });
+  }
+
+  private async publishRoomCallReadiness(): Promise<void> {
+    if (!this.collabRoomSession || this.collabRoomSession.role !== 'host') {
+      return;
+    }
+    const readiness = getLiveKitConfig() ? 'host-ready' : 'host-not-configured';
+    this.postLiveKitCallReadiness(readiness, this.collabRoomSession.roomId);
+    await this.roomStatePublisher.publishEvent({
+      type: 'liveKitCallReadiness',
+      readiness,
+    });
+  }
+
+  private postLiveKitCallReadiness(
+    readiness:
+      | 'host-ready'
+      | 'host-not-configured'
+      | 'guest-can-join-via-host'
+      | 'waiting-for-host',
+    roomName: string,
+  ): void {
+    this.webview?.postMessage({
+      type: 'liveKitCallStatus',
+      status: 'ready',
+      readiness,
+      roomName,
+    });
   }
 
   private subscribeToRoomChat(): void {
@@ -591,6 +664,9 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
   }
 
   private handleNormalizedOfficeEvent(event: OpenCodeOfficeEvent): void {
+    if (event.type === 'liveKitCallReadiness') {
+      return;
+    }
     const agent = this.agents.get(event.id);
     if (agent) {
       if (event.type === 'agentToolsClear') {
@@ -1092,14 +1168,23 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
                 | { mode?: 'local' | 'internet'; backendUrl?: string }
                 | undefined)
             : undefined;
+        const nextLiveKit =
+          message.settings && typeof message.settings === 'object' && 'livekit' in message.settings
+            ? (message.settings.livekit as
+                | { apiKey?: string; apiSecret?: string; serverUrl?: string }
+                | undefined)
+            : undefined;
         writeConfig({
           ...config,
           ...(nextCollab ? { collab: nextCollab } : {}),
+          ...(nextLiveKit ? { livekit: nextLiveKit } : {}),
         });
         await this.recreateRoomClient();
+        await this.publishRoomCallReadiness();
         this.webview?.postMessage({
           type: 'settingsLoaded',
           collab: readConfig().collab,
+          livekit: readConfig().livekit,
           capabilities: {
             collab: {
               rooms: true,
@@ -1173,6 +1258,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           subagentDisplay,
           externalAssetDirectories: config.externalAssetDirectories,
           collab: config.collab,
+          livekit: config.livekit,
           speechBridge,
           capabilities: {
             collab: {
@@ -1609,15 +1695,27 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
       const resolvedParticipantIdentity =
         participantIdentity?.trim() || `pixel-agent-${crypto.randomUUID()}`;
       const resolvedParticipantName = participantName?.trim() || undefined;
+      const collabRoomId = this.collabRoomSession?.roomId;
+      const shouldUseManagedRoomToken =
+        !!this.collabRoomSession &&
+        !!collabRoomId &&
+        (!roomName?.trim() || roomName.trim() === collabRoomId);
 
-      // 1. Generate a LiveKit token
+      // 1. Resolve a LiveKit token.
       let tokenResponse: LiveKitTokenResponse;
       try {
-        tokenResponse = await generateToken({
-          roomName: resolvedRoomName,
-          participantIdentity: resolvedParticipantIdentity,
-          participantName: resolvedParticipantName,
-        });
+        tokenResponse = shouldUseManagedRoomToken
+          ? await this.roomClient.requestLiveKitToken({
+              roomId: collabRoomId ?? resolvedRoomName,
+              callScope: 'room',
+              participantIdentity: resolvedParticipantIdentity,
+              participantName: resolvedParticipantName,
+            })
+          : await generateToken({
+              roomName: resolvedRoomName,
+              participantIdentity: resolvedParticipantIdentity,
+              participantName: resolvedParticipantName,
+            });
       } catch (err) {
         const detail = err instanceof Error ? err.message : String(err);
         this.webview?.postMessage({

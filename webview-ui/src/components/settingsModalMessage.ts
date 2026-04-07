@@ -1,16 +1,23 @@
 import type { CollabConfig } from '../collab/types.js';
 
-export function buildCollabSettingsMessage(
-  _current: CollabConfig,
-  next: CollabConfig,
+export interface LiveKitSettings {
+  apiKey?: string;
+  apiSecret?: string;
+  serverUrl?: string;
+}
+
+export function buildSettingsMessage(
+  collab: CollabConfig,
+  livekit: LiveKitSettings,
 ): {
   type: 'saveSettings';
-  settings: { collab: CollabConfig };
+  settings: { collab: CollabConfig; livekit: LiveKitSettings };
 } {
   return {
     type: 'saveSettings',
     settings: {
-      collab: next,
+      collab,
+      livekit,
     },
   };
 }

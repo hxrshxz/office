@@ -118,6 +118,18 @@ export interface SubagentToolPermissionEvent {
   parentToolId: string;
 }
 
+export type RoomCallReadiness =
+  | 'unknown'
+  | 'host-ready'
+  | 'host-not-configured'
+  | 'guest-can-join-via-host'
+  | 'waiting-for-host';
+
+export interface LiveKitCallReadinessEvent {
+  type: 'liveKitCallReadiness';
+  readiness: RoomCallReadiness;
+}
+
 export type OfficeEvent =
   | NormalizedOfficeEvent
   | AgentToolsClearEvent
@@ -129,7 +141,8 @@ export type OfficeEvent =
   | SubagentToolDoneEvent
   | SubagentClearEvent
   | SubagentToolPermissionEvent
-  | AgentIdleEvent;
+  | AgentIdleEvent
+  | LiveKitCallReadinessEvent;
 
 export interface OpenCodeActivitySubscription {
   dispose(): void;
@@ -158,6 +171,11 @@ export interface SettingsLoadedMessage {
   collab?: {
     mode?: 'local' | 'internet';
     backendUrl?: string;
+  };
+  livekit?: {
+    apiKey?: string;
+    apiSecret?: string;
+    serverUrl?: string;
   };
   speechBridge?: SpeechBridgeBootstrapState;
   capabilities?: {

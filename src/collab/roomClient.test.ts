@@ -710,6 +710,244 @@ async function main(): Promise<void> {
 
       client.dispose();
     });
+
+    await run('prefers the managed room token endpoint before the relay flow', async () => {
+      const { fetch, calls } = createFetchStub(async (call) => {
+        if (call.url.endsWith('/join')) {
+          return createResponse({
+            json: {
+              roomId: 'backend-room',
+              role: 'guest' satisfies CollabRoomSession['role'],
+              sessionId: 'guest-session',
+            },
+          });
+        }
+        if (call.url.endsWith('/livekit-token')) {
+          return createResponse({
+            json: {
+              token: 'managed-token',
+              serverUrl: 'wss://livekit.test',
+              roomName: 'backend-room',
+              expiresAt: '2026-04-08T12:00:00.000Z',
+              issuedBy: { kind: 'collab-backend' },
+            },
+          });
+        }
+        throw new Error(`Unexpected fetch call: ${call.url}`);
+      });
+
+      const client = createRoomClient({
+        backendUrl: 'ws://collab.test',
+        fetch,
+        webSocketFactory: () => new MockWebSocket(),
+      });
+      await client.joinRoom('backend-room');
+
+      const token = await client.requestLiveKitToken({
+        roomId: 'backend-room',
+        callScope: 'room',
+        participantIdentity: 'guest-1',
+      });
+
+      assert.equal(calls.at(-1)?.url, 'ws://collab.test/rooms/backend-room/livekit-token');
+      assert.equal(token.issuedBy.kind, 'collab-backend');
+
+      client.dispose();
+    });
+
+    await run(
+      'falls back to the relay livekit token flow when the managed endpoint is unavailable',
+      async () => {
+        const { fetch, calls } = createFetchStub(async (call) => {
+          if (call.url.endsWith('/join')) {
+            return createResponse({
+              json: {
+                roomId: 'backend-room',
+                role: 'guest' satisfies CollabRoomSession['role'],
+                sessionId: 'guest-session',
+              },
+            });
+          }
+          if (call.url.endsWith('/livekit-token')) {
+            return createResponse({ ok: false, status: 404, json: { error: 'missing' } });
+          }
+          if (call.url.endsWith('/livekit-token-request')) {
+            return createResponse({ ok: false, status: 502, json: { error: 'relay failed' } });
+          }
+          throw new Error(`Unexpected fetch call: ${call.url}`);
+        });
+
+        const client = createRoomClient({
+          backendUrl: 'ws://collab.test',
+          fetch,
+          webSocketFactory: () => new MockWebSocket(),
+        });
+        await client.joinRoom('backend-room');
+
+        await assert.rejects(
+          () =>
+            client.requestLiveKitToken({
+              roomId: 'backend-room',
+              callScope: 'room',
+              participantIdentity: 'guest-1',
+            }),
+          /request failed/i,
+        );
+
+        assert.ok(calls.some((call) => call.url.endsWith('/livekit-token')));
+        assert.ok(calls.some((call) => call.url.endsWith('/livekit-token-request')));
+
+        client.dispose();
+      },
+    );
+
+    await run(
+      'requests a livekit token through the backend and resolves from the host response',
+      async () => {
+        const { fetch, calls } = createFetchStub(async (call) => {
+          if (call.url.endsWith('/join')) {
+            return createResponse({
+              json: {
+                roomId: 'backend-room',
+                role: 'guest' satisfies CollabRoomSession['role'],
+                sessionId: 'guest-session',
+              },
+            });
+          }
+          if (call.url.endsWith('/livekit-token')) {
+            return createResponse({ ok: false, status: 404, json: { error: 'missing' } });
+          }
+          return createResponse({ json: {} });
+        });
+
+        const sockets: MockWebSocket[] = [];
+        const webSocketFactory: CollaborationWebSocketFactory = () => {
+          const socket = new MockWebSocket();
+          sockets.push(socket);
+          return socket;
+        };
+
+        const client = createRoomClient({
+          backendUrl: 'ws://collab.test',
+          fetch,
+          webSocketFactory,
+        });
+        await client.joinRoom('backend-room');
+
+        const requestPromise = (
+          client as typeof client & {
+            requestLiveKitToken: (request: {
+              roomId: string;
+              callScope: 'room';
+              participantIdentity: string;
+              participantName?: string;
+            }) => Promise<{
+              token: string;
+              serverUrl: string;
+              roomName: string;
+              issuedBy: { kind: string };
+            }>;
+          }
+        ).requestLiveKitToken({
+          roomId: 'backend-room',
+          callScope: 'room',
+          participantIdentity: 'guest-1',
+          participantName: 'Guest User',
+        });
+
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        assert.ok(
+          calls.some(
+            (call) =>
+              call.url === 'ws://collab.test/rooms/backend-room/livekit-token-request' &&
+              JSON.parse(call.body).participantIdentity === 'guest-1',
+          ),
+        );
+
+        const socket = sockets.at(0);
+        assert.ok(socket, 'guest websocket should be created');
+        socket.emitMessage({
+          type: 'liveKitTokenResponse',
+          response: {
+            type: 'liveKitTokenResponse',
+            roomId: 'backend-room',
+            requestId: JSON.parse(calls.at(-1)?.body ?? '{}').requestId,
+            ok: true,
+            token: 'guest-token',
+            serverUrl: 'wss://livekit.test',
+            roomName: 'backend-room',
+            issuedBy: { kind: 'host-extension' },
+          },
+        });
+
+        assert.deepEqual(await requestPromise, {
+          type: 'liveKitTokenResponse',
+          roomId: 'backend-room',
+          requestId: JSON.parse(calls.at(-1)?.body ?? '{}').requestId,
+          ok: true,
+          token: 'guest-token',
+          serverUrl: 'wss://livekit.test',
+          roomName: 'backend-room',
+          issuedBy: { kind: 'host-extension' },
+        });
+
+        client.dispose();
+      },
+    );
+
+    await run(
+      'rejects pending livekit token requests when the room session disappears',
+      async () => {
+        const { fetch } = createFetchStub(async (call) => {
+          if (call.url.endsWith('/join')) {
+            return createResponse({
+              json: {
+                roomId: 'backend-room',
+                role: 'guest' satisfies CollabRoomSession['role'],
+                sessionId: 'guest-session',
+              },
+            });
+          }
+          if (call.url.endsWith('/livekit-token')) {
+            return createResponse({ ok: false, status: 404, json: { error: 'missing' } });
+          }
+          return createResponse({ json: {} });
+        });
+
+        const sockets: MockWebSocket[] = [];
+        const webSocketFactory: CollaborationWebSocketFactory = () => {
+          const socket = new MockWebSocket();
+          sockets.push(socket);
+          return socket;
+        };
+
+        const client = createRoomClient({
+          backendUrl: 'ws://collab.test',
+          fetch,
+          webSocketFactory,
+        });
+        await client.joinRoom('backend-room');
+
+        const requestPromise = (
+          client as typeof client & {
+            requestLiveKitToken: (request: {
+              roomId: string;
+              callScope: 'room';
+              participantIdentity: string;
+            }) => Promise<unknown>;
+          }
+        ).requestLiveKitToken({
+          roomId: 'backend-room',
+          callScope: 'room',
+          participantIdentity: 'guest-1',
+        });
+
+        client.dispose();
+
+        await assert.rejects(requestPromise, /session disappeared|disposed|left/i);
+      },
+    );
   } finally {
     if (originalCollabUrl === undefined) {
       delete process.env.PIXEL_AGENTS_COLLAB_URL;

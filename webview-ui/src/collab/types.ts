@@ -1,3 +1,4 @@
+import type { RoomCallReadiness } from '../call/useCallState.js';
 import type { OfficeLayout } from '../office/types.js';
 
 export type CollabRole = 'host' | 'guest';
@@ -59,6 +60,7 @@ export interface CollabState {
   mirroredAgents: CollabMirroredAgent[];
   sharedLayout: OfficeLayout | null;
   invite: CollabInviteMetadata | null;
+  roomCallReadiness: Partial<Record<string, RoomCallReadiness>>;
   localServerStatus: LocalCollabServerStatus;
   config: CollabConfig;
 }
@@ -90,6 +92,10 @@ export interface CollabRoomEventMessage {
   event:
     | { type: 'agentStatus'; id: number; status: 'active' | 'waiting' | 'error'; detail?: string }
     | { type: 'agentToolsClear'; id: number }
+    | {
+        type: 'liveKitCallReadiness';
+        readiness: RoomCallReadiness;
+      }
     | {
         type: 'agentToolStart';
         id: number;
@@ -142,6 +148,7 @@ export const initialCollabState: CollabState = {
   mirroredAgents: [],
   sharedLayout: null,
   invite: null,
+  roomCallReadiness: {},
   localServerStatus: {
     status: 'stopped',
     backendUrl: null,

@@ -195,6 +195,11 @@ async function main(): Promise<void> {
       mode?: 'local' | 'internet';
       backendUrl?: string;
     };
+    livekit?: {
+      apiKey?: string;
+      apiSecret?: string;
+      serverUrl?: string;
+    };
     speech?: {
       enabled?: boolean;
       bridgeUrl?: string;
@@ -204,6 +209,7 @@ async function main(): Promise<void> {
   } = {
     externalAssetDirectories: [] as string[],
     collab: undefined,
+    livekit: undefined,
     speech: undefined,
   };
   let loadDefaultLayoutImpl: (assetsRoot: string) => Record<string, unknown> | null = () => null;
@@ -217,8 +223,21 @@ async function main(): Promise<void> {
   let speechBridgeTranscript = 'Bridge transcript';
   let speechBridgeError: Error | null = null;
   let liveKitGenerateTokenError: Error | null = null;
+  let liveKitConfigured = true;
   let liveKitJoinRequests: Array<{
     roomName: string;
+    participantIdentity: string;
+    participantName?: string;
+  }> = [];
+  let relayedTokenRequests: Array<{
+    roomId: string;
+    callScope: 'room';
+    participantIdentity: string;
+    participantName?: string;
+  }> = [];
+  let managedTokenRequests: Array<{
+    roomId: string;
+    callScope: 'room';
     participantIdentity: string;
     participantName?: string;
   }> = [];
@@ -428,6 +447,7 @@ async function main(): Promise<void> {
           return {
             externalAssetDirectories: [...persistedConfig.externalAssetDirectories],
             ...(persistedConfig.collab ? { collab: { ...persistedConfig.collab } } : {}),
+            ...(persistedConfig.livekit ? { livekit: { ...persistedConfig.livekit } } : {}),
             ...(persistedConfig.speech ? { speech: { ...persistedConfig.speech } } : {}),
           };
         },
@@ -436,6 +456,11 @@ async function main(): Promise<void> {
           collab?: {
             mode?: 'local' | 'internet';
             backendUrl?: string;
+          };
+          livekit?: {
+            apiKey?: string;
+            apiSecret?: string;
+            serverUrl?: string;
           };
           speech?: {
             enabled?: boolean;
@@ -447,6 +472,7 @@ async function main(): Promise<void> {
           persistedConfig = {
             externalAssetDirectories: [...config.externalAssetDirectories],
             collab: config.collab ? { ...config.collab } : undefined,
+            livekit: config.livekit ? { ...config.livekit } : undefined,
             speech: config.speech ? { ...config.speech } : undefined,
           };
         },
@@ -459,6 +485,52 @@ async function main(): Promise<void> {
       }
       return {
         startCollabServer: async () => startCollabServerImpl(),
+      };
+    }
+
+    if (request === './collab/index.js') {
+      const actual = originalLoad.call(this, request, parent, isMain) as {
+        createRoomClient: (...args: unknown[]) => {
+          requestLiveKitToken?: (request: {
+            roomId: string;
+            callScope: 'room';
+            participantIdentity: string;
+            participantName?: string;
+          }) => Promise<unknown>;
+        };
+        RoomStatePublisher: unknown;
+      } & Record<string, unknown>;
+
+      return {
+        ...actual,
+        createRoomClient: (...args: unknown[]) => {
+          const client = actual.createRoomClient(...args);
+          const originalRequestLiveKitToken = client.requestLiveKitToken?.bind(client);
+          if (originalRequestLiveKitToken) {
+            client.requestLiveKitToken = async (request) => {
+              managedTokenRequests.push(request);
+              if (request.roomId === 'room-host') {
+                return {
+                  type: 'liveKitTokenResponse',
+                  roomId: request.roomId,
+                  requestId: `managed-${request.participantIdentity}`,
+                  ok: true,
+                  token:
+                    request.participantIdentity === 'guest-user'
+                      ? 'guest-managed-token'
+                      : 'host-managed-token',
+                  serverUrl: 'wss://livekit.test',
+                  roomName: request.roomId,
+                  expiresAt: new Date('2026-04-08T12:00:00.000Z').toISOString(),
+                  issuedBy: { kind: 'collab-backend' as const },
+                };
+              }
+              relayedTokenRequests.push(request);
+              return await originalRequestLiveKitToken(request);
+            };
+          }
+          return client;
+        },
       };
     }
 
@@ -543,6 +615,14 @@ async function main(): Promise<void> {
 
     if (request === './livekit/tokenService.js') {
       return {
+        getLiveKitConfig: () =>
+          liveKitConfigured
+            ? persistedConfig.livekit?.apiKey &&
+              persistedConfig.livekit?.apiSecret &&
+              persistedConfig.livekit?.serverUrl
+              ? { ...persistedConfig.livekit }
+              : { apiKey: 'api-key', apiSecret: 'api-secret', serverUrl: 'wss://livekit.test' }
+            : null,
         generateToken: async (request: {
           roomName: string;
           participantIdentity: string;
@@ -559,6 +639,8 @@ async function main(): Promise<void> {
             token: 'livekit-token',
             serverUrl: 'wss://livekit.test',
             roomName: request.roomName,
+            expiresAt: new Date('2026-04-08T12:00:00.000Z').toISOString(),
+            issuedBy: { kind: 'host-extension' as const },
           };
         },
       };
@@ -1374,6 +1456,92 @@ async function main(): Promise<void> {
       }
     });
 
+    await run('round-trips livekit settings through saveSettings responses', async () => {
+      persistedConfig = {
+        externalAssetDirectories: [],
+        collab: undefined,
+        livekit: undefined,
+        speech: undefined,
+      };
+
+      const { webview, emit } = createWebview();
+      const provider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+
+      provider.resolveWebviewView({ webview } as any);
+
+      await emit({
+        type: 'saveSettings',
+        settings: {
+          livekit: {
+            apiKey: 'API123',
+            apiSecret: 'secret-123',
+            serverUrl: 'wss://livekit.example.test',
+          },
+        },
+      });
+
+      const settingsLoaded = webview.postedMessages.find(
+        (message) => message.type === 'settingsLoaded',
+      );
+
+      assert.deepEqual(settingsLoaded?.livekit, {
+        apiKey: 'API123',
+        apiSecret: 'secret-123',
+        serverUrl: 'wss://livekit.example.test',
+      });
+
+      provider.dispose();
+    });
+
+    await run('republishes host call readiness after livekit settings are saved', async () => {
+      persistedConfig = {
+        externalAssetDirectories: [],
+        collab: undefined,
+        livekit: undefined,
+        speech: undefined,
+      };
+
+      const hostWebview = createWebview();
+      const hostProvider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+      hostProvider.resolveWebviewView({ webview: hostWebview.webview } as any);
+
+      await hostWebview.emit({ type: 'collabCreateRoom' });
+      hostWebview.webview.postedMessages.length = 0;
+
+      await hostWebview.emit({
+        type: 'saveSettings',
+        settings: {
+          livekit: {
+            apiKey: 'API123',
+            apiSecret: 'secret-123',
+            serverUrl: 'wss://livekit.example.test',
+          },
+        },
+      });
+
+      assert.ok(
+        hostWebview.webview.postedMessages.some(
+          (message) => message.type === 'liveKitCallStatus' && message.readiness === 'host-ready',
+        ),
+      );
+
+      hostProvider.dispose();
+    });
+
     await run(
       'forwards room snapshot and event messages to the webview on guest join',
       async () => {
@@ -1709,6 +1877,7 @@ async function main(): Promise<void> {
       async () => {
         liveKitGenerateTokenError = null;
         liveKitJoinRequests = [];
+        managedTokenRequests = [];
         liveKitServerStartCalls = 0;
         liveKitServerStopCalls = 0;
         openedExternalPaths.length = 0;
@@ -1764,6 +1933,7 @@ async function main(): Promise<void> {
     await run('posts an error when opening the LiveKit companion page fails', async () => {
       liveKitGenerateTokenError = null;
       liveKitJoinRequests = [];
+      managedTokenRequests = [];
       liveKitServerStartCalls = 0;
       liveKitServerStopCalls = 0;
       openedExternalPaths.length = 0;
@@ -1809,6 +1979,8 @@ async function main(): Promise<void> {
     await run('reuses the collab room id for LiveKit when available', async () => {
       liveKitGenerateTokenError = null;
       liveKitJoinRequests = [];
+      relayedTokenRequests = [];
+      managedTokenRequests = [];
       liveKitServerStartCalls = 0;
       openedExternalPaths.length = 0;
       openExternalResult = true;
@@ -1827,14 +1999,17 @@ async function main(): Promise<void> {
       await emit({ type: 'collabCreateRoom' });
 
       liveKitJoinRequests = [];
+      managedTokenRequests = [];
       openedExternalPaths.length = 0;
 
       await emit({ type: 'joinLiveKitCall' });
 
-      assert.equal(liveKitJoinRequests.length, 1);
-      assert.equal(liveKitJoinRequests[0]?.roomName, 'room-host');
+      assert.equal(managedTokenRequests.length, 1);
+      assert.equal(managedTokenRequests[0]?.roomId, 'room-host');
+      assert.equal(managedTokenRequests[0]?.callScope, 'room');
+      assert.equal(liveKitJoinRequests.length, 0);
       assert.deepEqual(openedExternalPaths, [
-        `http://127.0.0.1:4545?token=livekit-token&serverUrl=${encodeURIComponent('wss://livekit.test')}&roomName=${encodeURIComponent('room-host')}`,
+        `http://127.0.0.1:4545?token=host-managed-token&serverUrl=${encodeURIComponent('wss://livekit.test')}&roomName=${encodeURIComponent('room-host')}`,
       ]);
       assert.ok(
         webview.postedMessages.some(
@@ -1847,6 +2022,125 @@ async function main(): Promise<void> {
 
       provider.dispose();
     });
+
+    await run(
+      'guest room calls request a host-issued livekit token instead of minting locally',
+      async () => {
+        liveKitGenerateTokenError = null;
+        liveKitJoinRequests = [];
+        relayedTokenRequests = [];
+        managedTokenRequests = [];
+        liveKitServerStartCalls = 0;
+        openedExternalPaths.length = 0;
+        openExternalResult = true;
+
+        const hostWebview = createWebview();
+        const hostProvider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+        hostProvider.resolveWebviewView({ webview: hostWebview.webview } as any);
+        await hostWebview.emit({ type: 'collabCreateRoom' });
+
+        const guestWebview = createWebview();
+        const guestProvider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+        guestProvider.resolveWebviewView({ webview: guestWebview.webview } as any);
+        await guestWebview.emit({ type: 'collabJoinRoom', roomId: 'room-host' });
+
+        liveKitJoinRequests = [];
+        relayedTokenRequests = [];
+        managedTokenRequests = [];
+        openedExternalPaths.length = 0;
+
+        await guestWebview.emit({
+          type: 'joinLiveKitCall',
+          participantIdentity: 'guest-user',
+          participantName: 'Guest User',
+        });
+
+        assert.deepEqual(relayedTokenRequests, []);
+        assert.deepEqual(managedTokenRequests, [
+          {
+            roomId: 'room-host',
+            callScope: 'room',
+            participantIdentity: 'guest-user',
+            participantName: 'Guest User',
+          },
+        ]);
+        assert.deepEqual(liveKitJoinRequests, []);
+        assert.ok(openedExternalPaths[0]?.includes('token=guest-managed-token'));
+
+        guestProvider.dispose();
+        hostProvider.dispose();
+      },
+    );
+
+    await run(
+      'guest can still use the manual livekit path for an explicit custom room',
+      async () => {
+        liveKitGenerateTokenError = null;
+        liveKitJoinRequests = [];
+        relayedTokenRequests = [];
+        managedTokenRequests = [];
+        liveKitServerStartCalls = 0;
+        openedExternalPaths.length = 0;
+        openExternalResult = true;
+
+        const hostWebview = createWebview();
+        const hostProvider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+        hostProvider.resolveWebviewView({ webview: hostWebview.webview } as any);
+        await hostWebview.emit({ type: 'collabCreateRoom' });
+
+        const guestWebview = createWebview();
+        const guestProvider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+        guestProvider.resolveWebviewView({ webview: guestWebview.webview } as any);
+        await guestWebview.emit({ type: 'collabJoinRoom', roomId: 'room-host' });
+
+        await guestWebview.emit({
+          type: 'joinLiveKitCall',
+          roomName: 'manual-room',
+          participantIdentity: 'guest-user',
+        });
+
+        assert.deepEqual(managedTokenRequests, []);
+        assert.deepEqual(relayedTokenRequests, []);
+        assert.deepEqual(liveKitJoinRequests, [
+          {
+            roomName: 'manual-room',
+            participantIdentity: 'guest-user',
+            participantName: undefined,
+          },
+        ]);
+
+        guestProvider.dispose();
+        hostProvider.dispose();
+      },
+    );
 
     await run(
       'posts speechBridgeTranscript after a successful speech transcription request',

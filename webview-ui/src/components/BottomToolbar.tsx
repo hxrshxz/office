@@ -4,6 +4,7 @@ import type { CollabConfig } from '../collab/types.js';
 import type { WorkspaceFolder } from '../hooks/useExtensionMessages.js';
 import { vscode } from '../vscodeApi.js';
 import { SettingsModal } from './SettingsModal.js';
+import type { LiveKitSettings } from './settingsModalMessage.js';
 
 interface BottomToolbarProps {
   isEditMode: boolean;
@@ -16,6 +17,7 @@ interface BottomToolbarProps {
   workspaceFolders: WorkspaceFolder[];
   externalAssetDirectories: string[];
   collabConfig?: CollabConfig;
+  livekitConfig?: LiveKitSettings;
   watchAllSessions: boolean;
   onToggleWatchAllSessions: () => void;
   subagentDisplay: string;
@@ -76,6 +78,7 @@ export function BottomToolbar({
   workspaceFolders,
   externalAssetDirectories,
   collabConfig,
+  livekitConfig,
   watchAllSessions,
   onToggleWatchAllSessions,
   subagentDisplay,
@@ -391,6 +394,7 @@ export function BottomToolbar({
           onToggleAlwaysShowOverlay={onToggleAlwaysShowOverlay}
           externalAssetDirectories={externalAssetDirectories}
           collabConfig={collabConfig}
+          livekitConfig={livekitConfig}
           watchAllSessions={watchAllSessions}
           onToggleWatchAllSessions={onToggleWatchAllSessions}
           subagentDisplay={subagentDisplay}

@@ -83,10 +83,13 @@ export async function generateToken(request: LiveKitTokenRequest): Promise<LiveK
   at.addGrant(grant);
 
   const token = await at.toJwt();
+  const expiresAt = new Date(Date.now() + TOKEN_TTL_SECONDS * 1000).toISOString();
 
   return {
     token,
     serverUrl,
     roomName: request.roomName,
+    expiresAt,
+    issuedBy: { kind: 'host-extension' },
   };
 }

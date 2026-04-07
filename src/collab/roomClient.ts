@@ -12,6 +12,12 @@ import type {
   CollabRoomState,
   CreateRoomClientOptions,
   CreateRoomOptions,
+  LiveKitTokenRequestMessage,
+  LiveKitTokenResponseMessage,
+  LiveKitTokenSuccessResponseMessage,
+  ManagedLiveKitTokenRequest,
+  ManagedLiveKitTokenResponse,
+  RequestLiveKitTokenOptions,
   RoomClient,
   SharedPromptEnvelope,
   SharedPromptSource,
@@ -28,6 +34,9 @@ const hostRooms = new Map<
       text: string,
       source: SharedPromptSource,
     ) => Promise<void>;
+    liveKitTokenRequestHandler?: (
+      request: LiveKitTokenRequestMessage,
+    ) => Promise<LiveKitTokenResponseMessage>;
   }
 >();
 const roomListeners = new Map<string, Set<(message: ChatMessage) => void>>();
@@ -42,6 +51,8 @@ type BackendSocketMessage =
   | { type: 'chatMessage'; message: ChatMessage }
   | { type: 'callSignal'; signal: SignalingEnvelope }
   | { type: 'sharedPrompt'; prompt: SharedPromptEnvelope }
+  | { type: 'liveKitTokenRequest'; request: LiveKitTokenRequestMessage }
+  | { type: 'liveKitTokenResponse'; response: LiveKitTokenResponseMessage }
   | ({ type: 'roomSnapshot' } & CollabRoomSnapshotMessage)
   | ({ type: 'roomEvent' } & CollabRoomEventMessage);
 
@@ -103,6 +114,14 @@ function toWebSocketUrl(httpOrWsUrl: string, pathName: string, sessionId?: strin
     url.searchParams.set('sessionId', sessionId);
   }
   return url.toString();
+}
+
+function shouldFallbackToRelay(error: unknown): boolean {
+  if (error instanceof Error && /fetch/i.test(error.name)) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return /Collaboration request failed: (404|405|501|502|503)/.test(message);
 }
 
 class InProcessRoomClient implements RoomClient {
@@ -188,6 +207,44 @@ class InProcessRoomClient implements RoomClient {
     if (room) {
       room.hostPromptHandler = handler;
     }
+  }
+
+  registerLiveKitTokenRequestHandler(
+    handler: (request: LiveKitTokenRequestMessage) => Promise<LiveKitTokenResponseMessage>,
+  ): void {
+    if (!this.session || this.session.role !== 'host') {
+      return;
+    }
+    const room = hostRooms.get(this.session.roomId);
+    if (room) {
+      room.liveKitTokenRequestHandler = handler;
+    }
+  }
+
+  async sendLiveKitTokenResponse(_response: LiveKitTokenResponseMessage): Promise<void> {}
+
+  async requestLiveKitToken(
+    request: RequestLiveKitTokenOptions,
+  ): Promise<LiveKitTokenSuccessResponseMessage> {
+    if (!this.session) {
+      throw new Error('LiveKit token unavailable without an active collaboration session');
+    }
+    const room = hostRooms.get(this.session.roomId);
+    if (!room?.liveKitTokenRequestHandler) {
+      throw new Error('LiveKit token unavailable without a host issuer');
+    }
+    const response = await room.liveKitTokenRequestHandler({
+      type: 'liveKitTokenRequest',
+      roomId: request.roomId,
+      callScope: request.callScope,
+      participantIdentity: request.participantIdentity,
+      participantName: request.participantName,
+      requestId: crypto.randomUUID(),
+    });
+    if (!response.ok) {
+      throw new Error(response.error);
+    }
+    return response;
   }
 
   async sendSharedPrompt(agentId: number, text: string, source: SharedPromptSource): Promise<void> {
@@ -409,7 +466,17 @@ class BackendRoomClient implements RoomClient {
   private hostPromptHandler:
     | ((agentId: number, text: string, source: SharedPromptSource) => Promise<void>)
     | null = null;
+  private liveKitTokenRequestHandler:
+    | ((request: LiveKitTokenRequestMessage) => Promise<LiveKitTokenResponseMessage>)
+    | null = null;
   private latestRoomSnapshot: CollabRoomSnapshotMessage | null = null;
+  private pendingLiveKitTokenRequests = new Map<
+    string,
+    {
+      resolve: (response: LiveKitTokenSuccessResponseMessage) => void;
+      reject: (error: Error) => void;
+    }
+  >();
 
   constructor(
     private readonly backendUrl: string,
@@ -477,6 +544,92 @@ class BackendRoomClient implements RoomClient {
     handler: (agentId: number, text: string, source: SharedPromptSource) => Promise<void>,
   ): void {
     this.hostPromptHandler = handler;
+  }
+
+  registerLiveKitTokenRequestHandler(
+    handler: (request: LiveKitTokenRequestMessage) => Promise<LiveKitTokenResponseMessage>,
+  ): void {
+    this.liveKitTokenRequestHandler = handler;
+  }
+
+  async sendLiveKitTokenResponse(response: LiveKitTokenResponseMessage): Promise<void> {
+    if (!this.session) {
+      return;
+    }
+    await postJson(
+      this.fetchImpl,
+      `${this.backendUrl}/rooms/${this.session.roomId}/livekit-token-response`,
+      response,
+      this.getSessionHeaders(),
+    );
+  }
+
+  async requestLiveKitToken(
+    request: RequestLiveKitTokenOptions,
+  ): Promise<LiveKitTokenSuccessResponseMessage> {
+    if (!this.session) {
+      throw new Error('LiveKit token unavailable without an active collaboration session');
+    }
+
+    try {
+      const managedToken = await postJson<ManagedLiveKitTokenResponse>(
+        this.fetchImpl,
+        `${this.backendUrl}/rooms/${this.session.roomId}/livekit-token`,
+        {
+          roomId: request.roomId,
+          callScope: request.callScope,
+          participantIdentity: request.participantIdentity,
+          participantName: request.participantName,
+        } satisfies ManagedLiveKitTokenRequest,
+        this.getSessionHeaders(),
+      );
+      return {
+        type: 'liveKitTokenResponse',
+        roomId: request.roomId,
+        requestId: crypto.randomUUID(),
+        ok: true,
+        token: managedToken.token,
+        serverUrl: managedToken.serverUrl,
+        roomName: managedToken.roomName,
+        expiresAt: managedToken.expiresAt,
+        issuedBy: managedToken.issuedBy,
+      };
+    } catch (error) {
+      if (!shouldFallbackToRelay(error)) {
+        throw error;
+      }
+    }
+
+    const requestId = crypto.randomUUID();
+    const responsePromise = new Promise<LiveKitTokenSuccessResponseMessage>((resolve, reject) => {
+      this.pendingLiveKitTokenRequests.set(requestId, { resolve, reject });
+    });
+    const session = this.session;
+    if (!session) {
+      this.pendingLiveKitTokenRequests.delete(requestId);
+      throw new Error('LiveKit token request failed because the collaboration session disappeared');
+    }
+
+    try {
+      await postJson(
+        this.fetchImpl,
+        `${this.backendUrl}/rooms/${session.roomId}/livekit-token-request`,
+        {
+          type: 'liveKitTokenRequest',
+          roomId: request.roomId,
+          callScope: request.callScope,
+          participantIdentity: request.participantIdentity,
+          participantName: request.participantName,
+          requestId,
+        },
+        this.getSessionHeaders(),
+      );
+    } catch (error) {
+      this.pendingLiveKitTokenRequests.delete(requestId);
+      throw error;
+    }
+
+    return await responsePromise;
   }
 
   async sendSharedPrompt(agentId: number, text: string, source: SharedPromptSource): Promise<void> {
@@ -589,6 +742,7 @@ class BackendRoomClient implements RoomClient {
   }
 
   dispose(): void {
+    this.rejectPendingLiveKitTokenRequests('LiveKit token request session disappeared');
     this.socket?.close();
     this.socket = null;
     this.session = null;
@@ -603,6 +757,9 @@ class BackendRoomClient implements RoomClient {
     this.socket = this.webSocketFactory(
       toWebSocketUrl(this.backendUrl, `/rooms/${this.session.roomId}/ws`, this.session.sessionId),
     );
+    this.socket.onclose = () => {
+      this.rejectPendingLiveKitTokenRequests('LiveKit token request session disappeared');
+    };
     this.socket.onmessage = (event) => {
       let message: BackendSocketMessage | null = null;
       try {
@@ -643,6 +800,23 @@ class BackendRoomClient implements RoomClient {
         }
         return;
       }
+      if (message.type === 'liveKitTokenRequest') {
+        void this.handleLiveKitTokenRequest(message.request);
+        return;
+      }
+      if (message.type === 'liveKitTokenResponse') {
+        const pending = this.pendingLiveKitTokenRequests.get(message.response.requestId);
+        if (!pending) {
+          return;
+        }
+        this.pendingLiveKitTokenRequests.delete(message.response.requestId);
+        if (!message.response.ok) {
+          pending.reject(new Error(message.response.error));
+          return;
+        }
+        pending.resolve(message.response);
+        return;
+      }
       if (message.type === 'sharedPrompt') {
         void this.hostPromptHandler?.(
           message.prompt.agentId,
@@ -658,6 +832,21 @@ class BackendRoomClient implements RoomClient {
       return undefined;
     }
     return { 'x-collab-session-id': this.session.sessionId };
+  }
+
+  private rejectPendingLiveKitTokenRequests(reason: string): void {
+    for (const [requestId, pending] of this.pendingLiveKitTokenRequests) {
+      this.pendingLiveKitTokenRequests.delete(requestId);
+      pending.reject(new Error(reason));
+    }
+  }
+
+  private async handleLiveKitTokenRequest(request: LiveKitTokenRequestMessage): Promise<void> {
+    if (!this.liveKitTokenRequestHandler) {
+      return;
+    }
+    const response = await this.liveKitTokenRequestHandler(request);
+    await this.sendLiveKitTokenResponse(response);
   }
 }
 

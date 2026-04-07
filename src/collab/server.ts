@@ -4,11 +4,15 @@ import WebSocket, { WebSocketServer } from 'ws';
 
 import type { JoinCallOptions, SignalingEnvelope } from '../call/types.js';
 import type { ChatChannel, ChatMessage } from '../chat/types.js';
+import { generateToken } from '../livekit/tokenService.js';
 import type { OfficeEvent } from '../types.js';
 import type {
   CollabParticipant,
   CollabRoomSession,
   CollabRoomSnapshot,
+  LiveKitTokenRequestMessage,
+  LiveKitTokenResponseMessage,
+  ManagedLiveKitTokenRequest,
   SharedPromptEnvelope,
 } from './types.js';
 
@@ -25,6 +29,8 @@ type BackendSocketMessage =
   | { type: 'chatMessage'; message: ChatMessage }
   | { type: 'callSignal'; signal: SignalingEnvelope }
   | { type: 'sharedPrompt'; prompt: SharedPromptEnvelope }
+  | { type: 'liveKitTokenRequest'; request: LiveKitTokenRequestMessage }
+  | { type: 'liveKitTokenResponse'; response: LiveKitTokenResponseMessage }
   | {
       type: 'roomSnapshot';
       roomId: string;
@@ -36,6 +42,7 @@ type BackendSocketMessage =
 interface CollabServerOptions {
   host?: string;
   port?: number;
+  generateLiveKitToken?: typeof generateToken;
 }
 
 interface RoomSessionRecord {
@@ -52,6 +59,7 @@ interface RoomRecord {
   sessions: Map<string, RoomSessionRecord>;
   sockets: Map<string, Set<WebSocket>>;
   callParticipants: Map<string, Set<string>>;
+  pendingLiveKitTokenRequests: Map<string, string>;
 }
 
 interface StartedCollabServer {
@@ -161,6 +169,11 @@ function removeSessionPresence(room: RoomRecord, sessionId: string): void {
       room.callParticipants.delete(callKey);
     }
   }
+  for (const [requestId, pendingSessionId] of room.pendingLiveKitTokenRequests) {
+    if (pendingSessionId === sessionId) {
+      room.pendingLiveKitTokenRequests.delete(requestId);
+    }
+  }
 }
 
 function toClientSession(session: RoomSessionRecord): CollabRoomSession {
@@ -197,6 +210,7 @@ export async function startCollabServer(
   options: CollabServerOptions = {},
 ): Promise<StartedCollabServer> {
   const rooms = new Map<string, RoomRecord>();
+  const generateLiveKitToken = options.generateLiveKitToken ?? generateToken;
 
   const httpServer = createServer(async (request, response) => {
     if (request.method !== 'POST') {
@@ -227,6 +241,7 @@ export async function startCollabServer(
         sessions: new Map([[hostSession.sessionId, hostSession]]),
         sockets: new Map(),
         callParticipants: new Map(),
+        pendingLiveKitTokenRequests: new Map(),
       };
       rooms.set(roomId, room);
       writeJson(response, 200, toClientSession(hostSession));
@@ -311,6 +326,76 @@ export async function startCollabServer(
         .filter((entry) => entry.role === 'host')
         .map((entry) => entry.sessionId);
       broadcastToRoom(room, { type: 'sharedPrompt', prompt }, { onlySessionIds: hostSessionIds });
+      writeEmpty(response, 204);
+      return;
+    }
+
+    if (segments.length === 3 && segments[2] === 'livekit-token') {
+      const tokenRequest = await readJsonBody<ManagedLiveKitTokenRequest>(request);
+      if (!tokenRequest) {
+        writeJson(response, 400, { error: 'Missing LiveKit token request payload' });
+        return;
+      }
+      if (tokenRequest.callScope !== 'room' || tokenRequest.roomId !== roomId) {
+        writeJson(response, 400, {
+          error: 'Managed LiveKit tokens only support room-scoped calls',
+        });
+        return;
+      }
+      try {
+        const token = await generateLiveKitToken({
+          roomName: roomId,
+          participantIdentity: tokenRequest.participantIdentity,
+          participantName: tokenRequest.participantName,
+        });
+        writeJson(response, 200, {
+          ...token,
+          issuedBy: { kind: 'collab-backend' },
+        });
+      } catch (error) {
+        writeJson(response, 500, {
+          error: error instanceof Error ? error.message : 'Failed to issue LiveKit token',
+        });
+      }
+      return;
+    }
+
+    if (segments.length === 3 && segments[2] === 'livekit-token-request') {
+      const tokenRequest = await readJsonBody<LiveKitTokenRequestMessage>(request);
+      if (!tokenRequest) {
+        writeJson(response, 400, { error: 'Missing LiveKit token request payload' });
+        return;
+      }
+      room.pendingLiveKitTokenRequests.set(tokenRequest.requestId, session.sessionId);
+      const hostSessionIds = [...room.sessions.values()]
+        .filter((entry) => entry.role === 'host')
+        .map((entry) => entry.sessionId);
+      broadcastToRoom(
+        room,
+        { type: 'liveKitTokenRequest', request: tokenRequest },
+        { onlySessionIds: hostSessionIds },
+      );
+      writeEmpty(response, 204);
+      return;
+    }
+
+    if (segments.length === 3 && segments[2] === 'livekit-token-response') {
+      const tokenResponse = await readJsonBody<LiveKitTokenResponseMessage>(request);
+      if (!tokenResponse) {
+        writeJson(response, 400, { error: 'Missing LiveKit token response payload' });
+        return;
+      }
+      const targetSessionId = room.pendingLiveKitTokenRequests.get(tokenResponse.requestId);
+      if (!targetSessionId || !room.sessions.has(targetSessionId)) {
+        writeJson(response, 404, { error: 'LiveKit token request not found' });
+        return;
+      }
+      room.pendingLiveKitTokenRequests.delete(tokenResponse.requestId);
+      broadcastToRoom(
+        room,
+        { type: 'liveKitTokenResponse', response: tokenResponse },
+        { onlySessionIds: [targetSessionId] },
+      );
       writeEmpty(response, 204);
       return;
     }

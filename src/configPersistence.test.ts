@@ -62,6 +62,33 @@ async function main(): Promise<void> {
       backendUrl: 'https://collab.example.test',
     });
 
+    const parsedLiveKitConfig = readConfigFromJson({
+      externalAssetDirectories: [],
+      livekit: {
+        apiKey: '  API123  ',
+        apiSecret: '  secret-123  ',
+        serverUrl: '  wss://livekit.example.test  ',
+      },
+    });
+
+    assert.deepEqual(parsedLiveKitConfig.livekit, {
+      apiKey: 'API123',
+      apiSecret: 'secret-123',
+      serverUrl: 'wss://livekit.example.test',
+    });
+
+    assert.deepEqual(
+      readConfigFromJson({
+        externalAssetDirectories: [],
+        livekit: {
+          apiKey: ' ',
+          apiSecret: ' ',
+          serverUrl: ' ',
+        },
+      }).livekit,
+      {},
+    );
+
     console.log('configPersistence test passed');
   } finally {
     if (originalHome === undefined) {

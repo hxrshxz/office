@@ -9,6 +9,37 @@ type SocketMessage =
   | { type: 'callSignal'; signal: { payload: Record<string, unknown> } }
   | { type: 'sharedPrompt'; prompt: { agentId: number; text: string; source: string } }
   | {
+      type: 'liveKitTokenRequest';
+      request: {
+        requestId: string;
+        roomId: string;
+        callScope: 'room';
+        participantIdentity: string;
+        participantName?: string;
+      };
+    }
+  | {
+      type: 'liveKitTokenResponse';
+      response:
+        | {
+            type: 'liveKitTokenResponse';
+            roomId: string;
+            requestId: string;
+            ok: true;
+            token: string;
+            serverUrl: string;
+            roomName: string;
+            issuedBy: { kind: string };
+          }
+        | {
+            type: 'liveKitTokenResponse';
+            roomId: string;
+            requestId: string;
+            ok: false;
+            error: string;
+          };
+    }
+  | {
       type: 'roomSnapshot';
       roomId: string;
       participants: Array<{ id: string; label: string; role: 'host' | 'guest' }>;
@@ -400,6 +431,255 @@ async function main(): Promise<void> {
       await server.stop();
     }
   });
+
+  await run(
+    'issues managed livekit room tokens from the collab backend for valid room sessions',
+    async () => {
+      const server = await startCollabServer({
+        port: 0,
+        generateLiveKitToken: async ({ roomName, participantIdentity }) => ({
+          token: `${roomName}:${participantIdentity}`,
+          serverUrl: 'wss://livekit.test',
+          roomName,
+          expiresAt: '2026-04-08T12:00:00.000Z',
+          issuedBy: { kind: 'host-extension' },
+        }),
+      });
+      try {
+        const backendUrl = createBackendUrl(server.port);
+        const created = await postJson<{
+          roomId: string;
+          role: 'host' | 'guest';
+          sessionId?: string;
+        }>(`${backendUrl}/rooms/__new__`);
+        assert.ok(created.sessionId);
+
+        const response = await postJsonWithHeaders<{
+          token: string;
+          serverUrl: string;
+          roomName: string;
+          expiresAt: string;
+          issuedBy: { kind: string };
+        }>(
+          `${backendUrl}/rooms/${created.roomId}/livekit-token`,
+          { 'x-collab-session-id': created.sessionId ?? '' },
+          {
+            roomId: created.roomId,
+            callScope: 'room',
+            participantIdentity: 'host-user',
+            participantName: 'Host User',
+          },
+        );
+
+        assert.equal(response.roomName, created.roomId);
+        assert.equal(response.serverUrl, 'wss://livekit.test');
+        assert.equal(response.issuedBy.kind, 'collab-backend');
+        assert.equal(typeof response.token, 'string');
+        assert.ok(response.expiresAt);
+      } finally {
+        await server.stop();
+      }
+    },
+  );
+
+  await run('relays guest livekit token requests only to host sockets', async () => {
+    const server = await startCollabServer({ port: 0 });
+    try {
+      const backendUrl = createBackendUrl(server.port);
+      const created = await postJson<{
+        roomId: string;
+        role: 'host' | 'guest';
+        sessionId?: string;
+      }>(`${backendUrl}/rooms/__new__`);
+      const joined = await postJson<{ roomId: string; role: 'host' | 'guest'; sessionId?: string }>(
+        `${backendUrl}/rooms/${created.roomId}/join`,
+      );
+      assert.ok(created.sessionId);
+      assert.ok(joined.sessionId);
+
+      await postJsonWithHeaders(
+        `${backendUrl}/rooms/${created.roomId}/snapshot`,
+        { 'x-collab-session-id': created.sessionId ?? '' },
+        { agents: [], layout: { version: 1 } },
+      );
+
+      const hostSocket = new WebSocket(
+        `${backendUrl.replace('http://', 'ws://')}/rooms/${created.roomId}/ws?sessionId=${created.sessionId}`,
+      );
+      const guestSocket = new WebSocket(
+        `${backendUrl.replace('http://', 'ws://')}/rooms/${created.roomId}/ws?sessionId=${joined.sessionId}`,
+      );
+      const hostReplayPromise = waitForMessage(hostSocket);
+      const guestReplayPromise = waitForMessage(guestSocket);
+      await waitForOpen(hostSocket);
+      await waitForOpen(guestSocket);
+      await hostReplayPromise;
+      await guestReplayPromise;
+
+      const hostRequestPromise = waitForMessage(hostSocket);
+      await postJsonWithHeaders(
+        `${backendUrl}/rooms/${created.roomId}/livekit-token-request`,
+        { 'x-collab-session-id': joined.sessionId ?? '' },
+        {
+          requestId: 'req-1',
+          roomId: created.roomId,
+          callScope: 'room',
+          participantIdentity: 'guest-1',
+          participantName: 'Guest User',
+        },
+      );
+
+      assert.deepEqual(await hostRequestPromise, {
+        type: 'liveKitTokenRequest',
+        request: {
+          requestId: 'req-1',
+          roomId: created.roomId,
+          callScope: 'room',
+          participantIdentity: 'guest-1',
+          participantName: 'Guest User',
+        },
+      });
+
+      hostSocket.terminate();
+      guestSocket.terminate();
+      await Promise.all([waitForClose(hostSocket), waitForClose(guestSocket)]);
+    } finally {
+      await server.stop();
+    }
+  });
+
+  await run(
+    'routes host livekit token responses only to the requesting guest and cleans stale requests',
+    async () => {
+      const server = await startCollabServer({ port: 0 });
+      try {
+        const backendUrl = createBackendUrl(server.port);
+        const created = await postJson<{
+          roomId: string;
+          role: 'host' | 'guest';
+          sessionId?: string;
+        }>(`${backendUrl}/rooms/__new__`);
+        const firstGuest = await postJson<{
+          roomId: string;
+          role: 'host' | 'guest';
+          sessionId?: string;
+        }>(`${backendUrl}/rooms/${created.roomId}/join`);
+        const secondGuest = await postJson<{
+          roomId: string;
+          role: 'host' | 'guest';
+          sessionId?: string;
+        }>(`${backendUrl}/rooms/${created.roomId}/join`);
+        assert.ok(created.sessionId);
+        assert.ok(firstGuest.sessionId);
+        assert.ok(secondGuest.sessionId);
+
+        await postJsonWithHeaders(
+          `${backendUrl}/rooms/${created.roomId}/snapshot`,
+          { 'x-collab-session-id': created.sessionId ?? '' },
+          { agents: [], layout: { version: 1 } },
+        );
+
+        const hostSocket = new WebSocket(
+          `${backendUrl.replace('http://', 'ws://')}/rooms/${created.roomId}/ws?sessionId=${created.sessionId}`,
+        );
+        const firstGuestSocket = new WebSocket(
+          `${backendUrl.replace('http://', 'ws://')}/rooms/${created.roomId}/ws?sessionId=${firstGuest.sessionId}`,
+        );
+        const secondGuestSocket = new WebSocket(
+          `${backendUrl.replace('http://', 'ws://')}/rooms/${created.roomId}/ws?sessionId=${secondGuest.sessionId}`,
+        );
+        const hostReplayPromise = waitForMessage(hostSocket);
+        const firstGuestReplayPromise = waitForMessage(firstGuestSocket);
+        const secondGuestReplayPromise = waitForMessage(secondGuestSocket);
+        await Promise.all([
+          waitForOpen(hostSocket),
+          waitForOpen(firstGuestSocket),
+          waitForOpen(secondGuestSocket),
+        ]);
+        await Promise.all([hostReplayPromise, firstGuestReplayPromise, secondGuestReplayPromise]);
+
+        await postJsonWithHeaders(
+          `${backendUrl}/rooms/${created.roomId}/livekit-token-request`,
+          { 'x-collab-session-id': firstGuest.sessionId ?? '' },
+          {
+            requestId: 'req-1',
+            roomId: created.roomId,
+            callScope: 'room',
+            participantIdentity: 'guest-1',
+          },
+        );
+
+        const guestResponsePromise = waitForMessage(firstGuestSocket);
+        await postJsonWithHeaders(
+          `${backendUrl}/rooms/${created.roomId}/livekit-token-response`,
+          { 'x-collab-session-id': created.sessionId ?? '' },
+          {
+            type: 'liveKitTokenResponse',
+            roomId: created.roomId,
+            requestId: 'req-1',
+            ok: true,
+            token: 'guest-token',
+            serverUrl: 'wss://livekit.test',
+            roomName: created.roomId,
+            issuedBy: { kind: 'host-extension' },
+          },
+        );
+
+        assert.deepEqual(await guestResponsePromise, {
+          type: 'liveKitTokenResponse',
+          response: {
+            type: 'liveKitTokenResponse',
+            roomId: created.roomId,
+            requestId: 'req-1',
+            ok: true,
+            token: 'guest-token',
+            serverUrl: 'wss://livekit.test',
+            roomName: created.roomId,
+            issuedBy: { kind: 'host-extension' },
+          },
+        });
+
+        await postJsonWithHeaders(
+          `${backendUrl}/rooms/${created.roomId}/livekit-token-request`,
+          { 'x-collab-session-id': secondGuest.sessionId ?? '' },
+          {
+            requestId: 'req-stale',
+            roomId: created.roomId,
+            callScope: 'room',
+            participantIdentity: 'guest-2',
+          },
+        );
+
+        secondGuestSocket.close();
+        await waitForClose(secondGuestSocket);
+
+        const staleResponse = await fetch(
+          `${backendUrl}/rooms/${created.roomId}/livekit-token-response`,
+          {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-collab-session-id': created.sessionId ?? '',
+            },
+            body: JSON.stringify({
+              type: 'liveKitTokenResponse',
+              roomId: created.roomId,
+              requestId: 'req-stale',
+              ok: false,
+              error: 'guest went away',
+            }),
+          },
+        );
+        assert.equal(staleResponse.status, 404);
+
+        hostSocket.terminate();
+        firstGuestSocket.terminate();
+        await Promise.all([waitForClose(hostSocket), waitForClose(firstGuestSocket)]);
+      } finally {
+        await server.stop();
+      }
+    },
+  );
 }
 
 void main();

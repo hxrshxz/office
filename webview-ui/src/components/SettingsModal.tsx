@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import React, { useState } from 'react';
 
 import type { CollabConfig } from '../collab/types.js';
 import { isSoundEnabled, setSoundEnabled } from '../notificationSound.js';
 import { vscode } from '../vscodeApi.js';
-import { buildCollabSettingsMessage } from './settingsModalMessage.js';
+import { buildSettingsMessage, type LiveKitSettings } from './settingsModalMessage.js';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -14,6 +14,7 @@ interface SettingsModalProps {
   onToggleAlwaysShowOverlay: () => void;
   externalAssetDirectories: string[];
   collabConfig?: CollabConfig;
+  livekitConfig?: LiveKitSettings;
   watchAllSessions: boolean;
   onToggleWatchAllSessions: () => void;
   subagentDisplay: string;
@@ -44,6 +45,7 @@ export function SettingsModal({
   onToggleAlwaysShowOverlay,
   externalAssetDirectories,
   collabConfig,
+  livekitConfig,
   watchAllSessions,
   onToggleWatchAllSessions,
   subagentDisplay,
@@ -53,6 +55,22 @@ export function SettingsModal({
   const [soundLocal, setSoundLocal] = useState(isSoundEnabled);
   const [collabMode, setCollabMode] = useState<'local' | 'internet'>(collabConfig?.mode ?? 'local');
   const [collabBackendUrl, setCollabBackendUrl] = useState(collabConfig?.backendUrl ?? '');
+  const [livekitApiKey, setLivekitApiKey] = useState(livekitConfig?.apiKey ?? '');
+  const [livekitApiSecret, setLivekitApiSecret] = useState(livekitConfig?.apiSecret ?? '');
+  const [livekitServerUrl, setLivekitServerUrl] = useState(livekitConfig?.serverUrl ?? '');
+
+  const postSettings = (
+    nextCollab: CollabConfig,
+    nextLiveKit: { apiKey: string; apiSecret: string; serverUrl: string },
+  ) => {
+    vscode.postMessage(
+      buildSettingsMessage(nextCollab, {
+        apiKey: nextLiveKit.apiKey.trim(),
+        apiSecret: nextLiveKit.apiSecret.trim(),
+        serverUrl: nextLiveKit.serverUrl.trim(),
+      }),
+    );
+  };
 
   if (!isOpen) return null;
 
@@ -227,11 +245,16 @@ export function SettingsModal({
             <button
               onClick={() => {
                 setCollabMode('local');
-                vscode.postMessage(
-                  buildCollabSettingsMessage(collabConfig ?? {}, {
+                postSettings(
+                  {
                     mode: 'local',
                     backendUrl: collabBackendUrl.trim(),
-                  }),
+                  },
+                  {
+                    apiKey: livekitApiKey,
+                    apiSecret: livekitApiSecret,
+                    serverUrl: livekitServerUrl,
+                  },
                 );
               }}
               style={{
@@ -246,11 +269,16 @@ export function SettingsModal({
             <button
               onClick={() => {
                 setCollabMode('internet');
-                vscode.postMessage(
-                  buildCollabSettingsMessage(collabConfig ?? {}, {
+                postSettings(
+                  {
                     mode: 'internet',
                     backendUrl: collabBackendUrl.trim(),
-                  }),
+                  },
+                  {
+                    apiKey: livekitApiKey,
+                    apiSecret: livekitApiSecret,
+                    serverUrl: livekitServerUrl,
+                  },
                 );
               }}
               style={{
@@ -278,11 +306,133 @@ export function SettingsModal({
               onChange={(event) => {
                 const value = event.target.value;
                 setCollabBackendUrl(value);
-                vscode.postMessage(
-                  buildCollabSettingsMessage(collabConfig ?? {}, {
+                postSettings(
+                  {
                     mode: collabMode,
                     backendUrl: value.trim(),
-                  }),
+                  },
+                  {
+                    apiKey: livekitApiKey,
+                    apiSecret: livekitApiSecret,
+                    serverUrl: livekitServerUrl,
+                  },
+                );
+              }}
+              style={{
+                background: 'var(--pixel-btn-bg)',
+                border: '1px solid var(--pixel-border)',
+                borderRadius: 0,
+                padding: '6px 8px',
+                color: 'var(--pixel-text)',
+                fontSize: '18px',
+                fontFamily: 'FS Pixel Sans, sans-serif',
+              }}
+            />
+          </label>
+          <label
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+              fontSize: '18px',
+              color: 'rgba(255, 255, 255, 0.7)',
+              marginTop: 8,
+            }}
+          >
+            <span>LiveKit API Key</span>
+            <input
+              value={livekitApiKey}
+              onChange={(event) => {
+                const value = event.target.value;
+                setLivekitApiKey(value);
+                postSettings(
+                  {
+                    mode: collabMode,
+                    backendUrl: collabBackendUrl.trim(),
+                  },
+                  {
+                    apiKey: value,
+                    apiSecret: livekitApiSecret,
+                    serverUrl: livekitServerUrl,
+                  },
+                );
+              }}
+              style={{
+                background: 'var(--pixel-btn-bg)',
+                border: '1px solid var(--pixel-border)',
+                borderRadius: 0,
+                padding: '6px 8px',
+                color: 'var(--pixel-text)',
+                fontSize: '18px',
+                fontFamily: 'FS Pixel Sans, sans-serif',
+              }}
+            />
+          </label>
+          <label
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+              fontSize: '18px',
+              color: 'rgba(255, 255, 255, 0.7)',
+              marginTop: 8,
+            }}
+          >
+            <span>LiveKit API Secret</span>
+            <input
+              value={livekitApiSecret}
+              onChange={(event) => {
+                const value = event.target.value;
+                setLivekitApiSecret(value);
+                postSettings(
+                  {
+                    mode: collabMode,
+                    backendUrl: collabBackendUrl.trim(),
+                  },
+                  {
+                    apiKey: livekitApiKey,
+                    apiSecret: value,
+                    serverUrl: livekitServerUrl,
+                  },
+                );
+              }}
+              style={{
+                background: 'var(--pixel-btn-bg)',
+                border: '1px solid var(--pixel-border)',
+                borderRadius: 0,
+                padding: '6px 8px',
+                color: 'var(--pixel-text)',
+                fontSize: '18px',
+                fontFamily: 'FS Pixel Sans, sans-serif',
+              }}
+            />
+          </label>
+          <label
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+              fontSize: '18px',
+              color: 'rgba(255, 255, 255, 0.7)',
+              marginTop: 8,
+            }}
+          >
+            <span>LiveKit Server URL</span>
+            <input
+              value={livekitServerUrl}
+              onChange={(event) => {
+                const value = event.target.value;
+                setLivekitServerUrl(value);
+                postSettings(
+                  {
+                    mode: collabMode,
+                    backendUrl: collabBackendUrl.trim(),
+                  },
+                  {
+                    apiKey: livekitApiKey,
+                    apiSecret: livekitApiSecret,
+                    serverUrl: value,
+                  },
                 );
               }}
               style={{

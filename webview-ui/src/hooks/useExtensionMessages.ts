@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import type { CollabMessage, CollabState } from '../collab/types.js';
 import { initialCollabState } from '../collab/types.js';
+import type { LiveKitSettings } from '../components/settingsModalMessage.js';
 import { playDoneSound, setSoundEnabled } from '../notificationSound.js';
 import type { OfficeState } from '../office/engine/officeState.js';
 import { setFloorSprites } from '../office/floorTiles.js';
@@ -72,6 +73,7 @@ export interface ExtensionMessageState {
   alwaysShowLabels: boolean;
   subagentDisplay: string;
   voicePromptAvailable: boolean;
+  livekitConfig?: LiveKitSettings;
   collabRoomRole: 'host' | 'guest' | null;
   collabState: CollabState;
 }
@@ -89,6 +91,38 @@ type SpeechBridgeSettings = {
   autoConnect?: boolean;
   status?: string;
 };
+
+type SettingsLoadedMessage = {
+  type: 'settingsLoaded';
+  soundEnabled?: boolean;
+  watchAllSessions?: boolean;
+  alwaysShowLabels?: boolean;
+  subagentDisplay?: string;
+  externalAssetDirectories?: string[];
+  lastSeenVersion?: string;
+  extensionVersion?: string;
+  collab?: CollabState['config'];
+  livekit?: LiveKitSettings;
+  capabilities?: {
+    collab?: {
+      rooms?: boolean;
+    };
+  };
+  speechBridge?: SpeechBridgeSettings;
+};
+
+export interface SettingsLoadedState {
+  externalAssetDirectories: string[];
+  lastSeenVersion: string;
+  extensionVersion: string;
+  watchAllSessions: boolean;
+  alwaysShowLabels: boolean;
+  subagentDisplay: string;
+  voicePromptAvailable: boolean;
+  livekitConfig?: LiveKitSettings;
+  collabConfig: CollabState['config'];
+  roomsAvailable: boolean;
+}
 
 export interface PromptDeliveryMessage {
   type: 'sendInput';
@@ -166,39 +200,51 @@ export function applyCollabMessage(state: CollabState, msg: CollabMessage): Coll
       return state;
     }
 
+    if (msg.event.type === 'liveKitCallReadiness') {
+      return {
+        ...state,
+        roomCallReadiness: {
+          ...state.roomCallReadiness,
+          [msg.roomId]: msg.event.readiness,
+        },
+      };
+    }
+
+    const roomEvent = msg.event;
+
     const mirroredAgents = state.mirroredAgents.map((agent) => {
-      if (agent.id !== msg.event.id) {
+      if (agent.id !== roomEvent.id) {
         return agent;
       }
 
-      if (msg.event.type === 'agentStatus') {
+      if (roomEvent.type === 'agentStatus') {
         return {
           ...agent,
-          status: msg.event.status,
-          ...(msg.event.detail === undefined ? {} : { statusDetail: msg.event.detail }),
-          isWaiting: msg.event.status === 'waiting',
-          permissionSent: msg.event.status === 'waiting' ? agent.permissionSent : false,
+          status: roomEvent.status,
+          ...(roomEvent.detail === undefined ? {} : { statusDetail: roomEvent.detail }),
+          isWaiting: roomEvent.status === 'waiting',
+          permissionSent: roomEvent.status === 'waiting' ? agent.permissionSent : false,
         };
       }
 
-      if (msg.event.type === 'agentToolStart') {
+      if (roomEvent.type === 'agentToolStart') {
         return {
           ...agent,
-          activeToolIds: agent.activeToolIds.includes(msg.event.toolId)
+          activeToolIds: agent.activeToolIds.includes(roomEvent.toolId)
             ? agent.activeToolIds
-            : [...agent.activeToolIds, msg.event.toolId],
+            : [...agent.activeToolIds, roomEvent.toolId],
         };
       }
 
-      if (msg.event.type === 'agentToolDone') {
-        const toolId = msg.event.toolId;
+      if (roomEvent.type === 'agentToolDone') {
+        const toolId = roomEvent.toolId;
         return {
           ...agent,
           activeToolIds: agent.activeToolIds.filter((activeToolId) => activeToolId !== toolId),
         };
       }
 
-      if (msg.event.type === 'agentToolsClear') {
+      if (roomEvent.type === 'agentToolsClear') {
         return {
           ...agent,
           activeToolIds: [],
@@ -207,35 +253,35 @@ export function applyCollabMessage(state: CollabState, msg: CollabMessage): Coll
         };
       }
 
-      if (msg.event.type === 'agentToolPermission') {
+      if (roomEvent.type === 'agentToolPermission') {
         return {
           ...agent,
           permissionSent: true,
         };
       }
 
-      if (msg.event.type === 'agentToolPermissionClear') {
+      if (roomEvent.type === 'agentToolPermissionClear') {
         return {
           ...agent,
           permissionSent: false,
         };
       }
 
-      if (msg.event.type === 'subagentToolStart') {
-        const parentToolIds = agent.activeSubagentToolIds[msg.event.parentToolId] ?? [];
+      if (roomEvent.type === 'subagentToolStart') {
+        const parentToolIds = agent.activeSubagentToolIds[roomEvent.parentToolId] ?? [];
         return {
           ...agent,
           activeSubagentToolIds: {
             ...agent.activeSubagentToolIds,
-            [msg.event.parentToolId]: parentToolIds.includes(msg.event.toolId)
+            [roomEvent.parentToolId]: parentToolIds.includes(roomEvent.toolId)
               ? parentToolIds
-              : [...parentToolIds, msg.event.toolId],
+              : [...parentToolIds, roomEvent.toolId],
           },
         };
       }
 
-      if (msg.event.type === 'subagentToolDone') {
-        const { parentToolId, toolId } = msg.event;
+      if (roomEvent.type === 'subagentToolDone') {
+        const { parentToolId, toolId } = roomEvent;
         const parentToolIds = agent.activeSubagentToolIds[parentToolId] ?? [];
         return {
           ...agent,
@@ -246,9 +292,9 @@ export function applyCollabMessage(state: CollabState, msg: CollabMessage): Coll
         };
       }
 
-      if (msg.event.type === 'subagentClear') {
+      if (roomEvent.type === 'subagentClear') {
         const nextSubagentToolIds = { ...agent.activeSubagentToolIds };
-        delete nextSubagentToolIds[msg.event.parentToolId];
+        delete nextSubagentToolIds[roomEvent.parentToolId];
         return {
           ...agent,
           activeSubagentToolIds: nextSubagentToolIds,
@@ -296,7 +342,12 @@ function isDeferredReplayMessage(msg: unknown): msg is DeferredReplayMessage {
 
 export function applyBootstrapMessage(
   state: BootstrapMessageState,
-  msg: { type: string; message?: unknown; speechBridge?: SpeechBridgeSettings },
+  msg: {
+    type: string;
+    message?: unknown;
+    speechBridge?: SpeechBridgeSettings;
+    livekit?: LiveKitSettings;
+  },
 ): BootstrapMessageState {
   if (msg.type === 'bootstrapFailed') {
     return {
@@ -325,6 +376,35 @@ export function applyBootstrapMessage(
   }
 
   return state;
+}
+
+export function applySettingsLoadedState(
+  state: SettingsLoadedState,
+  msg: SettingsLoadedMessage,
+): SettingsLoadedState {
+  return {
+    ...state,
+    watchAllSessions:
+      typeof msg.watchAllSessions === 'boolean' ? msg.watchAllSessions : state.watchAllSessions,
+    alwaysShowLabels:
+      typeof msg.alwaysShowLabels === 'boolean' ? msg.alwaysShowLabels : state.alwaysShowLabels,
+    subagentDisplay:
+      typeof msg.subagentDisplay === 'string' ? msg.subagentDisplay : state.subagentDisplay,
+    externalAssetDirectories: Array.isArray(msg.externalAssetDirectories)
+      ? (msg.externalAssetDirectories as string[])
+      : state.externalAssetDirectories,
+    lastSeenVersion:
+      typeof msg.lastSeenVersion === 'string' ? msg.lastSeenVersion : state.lastSeenVersion,
+    extensionVersion:
+      typeof msg.extensionVersion === 'string' ? msg.extensionVersion : state.extensionVersion,
+    voicePromptAvailable:
+      msg.speechBridge?.configured === true &&
+      msg.speechBridge?.enabled === true &&
+      msg.speechBridge?.status !== 'error',
+    livekitConfig: msg.livekit ?? state.livekitConfig,
+    collabConfig: msg.collab ?? state.collabConfig,
+    roomsAvailable: msg.capabilities?.collab?.rooms === true,
+  };
 }
 
 function saveAgentSeats(os: OfficeState): void {
@@ -364,6 +444,7 @@ export function useExtensionMessages(
   const [alwaysShowLabels, setAlwaysShowLabels] = useState(false);
   const [subagentDisplay, setSubagentDisplay] = useState('info');
   const [voicePromptAvailable, setVoicePromptAvailable] = useState(false);
+  const [livekitConfig, setLivekitConfig] = useState<LiveKitSettings | undefined>();
   const [collabRoomRole, setCollabRoomRole] = useState<'host' | 'guest' | null>(null);
   const [collabState, setCollabState] = useState(initialCollabState);
   const subagentDisplayRef = useRef(subagentDisplay);
@@ -732,35 +813,35 @@ export function useExtensionMessages(
         const folders = msg.folders as WorkspaceFolder[];
         setWorkspaceFolders(folders);
       } else if (msg.type === 'settingsLoaded') {
+        const settingsState = applySettingsLoadedState(
+          {
+            externalAssetDirectories,
+            lastSeenVersion,
+            extensionVersion,
+            watchAllSessions,
+            alwaysShowLabels,
+            subagentDisplay,
+            voicePromptAvailable,
+            livekitConfig,
+            collabConfig: collabState.config,
+            roomsAvailable: collabState.roomsAvailable,
+          },
+          msg as SettingsLoadedMessage,
+        );
         const soundOn = msg.soundEnabled as boolean;
         setSoundEnabled(soundOn);
-        setVoicePromptAvailable(
-          msg.speechBridge?.configured === true &&
-            msg.speechBridge?.enabled === true &&
-            msg.speechBridge?.status !== 'error',
-        );
-        if (typeof msg.watchAllSessions === 'boolean') {
-          setWatchAllSessions(msg.watchAllSessions as boolean);
-        }
-        if (typeof msg.alwaysShowLabels === 'boolean') {
-          setAlwaysShowLabels(msg.alwaysShowLabels as boolean);
-        }
-        if (typeof msg.subagentDisplay === 'string') {
-          setSubagentDisplay(msg.subagentDisplay as string);
-        }
-        if (Array.isArray(msg.externalAssetDirectories)) {
-          setExternalAssetDirectories(msg.externalAssetDirectories as string[]);
-        }
-        if (typeof msg.lastSeenVersion === 'string') {
-          setLastSeenVersion(msg.lastSeenVersion as string);
-        }
-        if (typeof msg.extensionVersion === 'string') {
-          setExtensionVersion(msg.extensionVersion as string);
-        }
+        setVoicePromptAvailable(settingsState.voicePromptAvailable);
+        setWatchAllSessions(settingsState.watchAllSessions);
+        setAlwaysShowLabels(settingsState.alwaysShowLabels);
+        setSubagentDisplay(settingsState.subagentDisplay);
+        setExternalAssetDirectories(settingsState.externalAssetDirectories);
+        setLastSeenVersion(settingsState.lastSeenVersion);
+        setExtensionVersion(settingsState.extensionVersion);
+        setLivekitConfig(settingsState.livekitConfig);
         setCollabState((prev) => ({
           ...prev,
-          config: msg.collab ?? prev.config,
-          roomsAvailable: msg.capabilities?.collab?.rooms === true,
+          config: settingsState.collabConfig,
+          roomsAvailable: settingsState.roomsAvailable,
         }));
       } else if (msg.type === 'localCollabServerStatus') {
         setCollabState((prev) => applyCollabMessage(prev, msg as CollabMessage));
@@ -817,6 +898,7 @@ export function useExtensionMessages(
     alwaysShowLabels,
     subagentDisplay,
     voicePromptAvailable,
+    livekitConfig,
     collabRoomRole,
     collabState,
   };

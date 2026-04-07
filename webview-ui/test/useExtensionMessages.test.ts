@@ -5,6 +5,7 @@ import { getBootstrapViewState } from '../src/bootstrapState.ts';
 import {
   applyBootstrapMessage,
   applyCollabMessage,
+  applySettingsLoadedState,
   buildPromptDeliveryMessage,
 } from '../src/hooks/useExtensionMessages.ts';
 import {
@@ -30,6 +31,7 @@ function createCollabState() {
     mirroredAgents: [],
     sharedLayout: null,
     invite: null,
+    roomCallReadiness: {},
     localServerStatus: {
       status: 'stopped' as const,
       backendUrl: null,
@@ -92,6 +94,49 @@ test('settingsLoaded enables voice prompt when the speech bridge is configured a
     layoutReady: false,
     bootstrapError: null,
     voicePromptAvailable: true,
+  });
+});
+
+test('settingsLoaded bootstrap does not change unrelated voice prompt state when only livekit config is present', () => {
+  const next = applyBootstrapMessage(
+    { layoutReady: false, bootstrapError: null, voicePromptAvailable: false },
+    {
+      type: 'settingsLoaded',
+      livekit: { serverUrl: 'wss://livekit.example.test' },
+    },
+  );
+
+  assert.equal(next.voicePromptAvailable, false);
+});
+
+test('settingsLoaded stores livekit config for modal props', () => {
+  const next = applySettingsLoadedState(
+    {
+      externalAssetDirectories: [],
+      lastSeenVersion: '',
+      extensionVersion: '',
+      watchAllSessions: false,
+      alwaysShowLabels: false,
+      subagentDisplay: 'info',
+      voicePromptAvailable: false,
+      livekitConfig: undefined,
+      collabConfig: { mode: 'local' },
+      roomsAvailable: false,
+    },
+    {
+      type: 'settingsLoaded',
+      livekit: {
+        apiKey: 'API123',
+        apiSecret: 'secret-123',
+        serverUrl: 'wss://livekit.example.test',
+      },
+    },
+  );
+
+  assert.deepEqual(next.livekitConfig, {
+    apiKey: 'API123',
+    apiSecret: 'secret-123',
+    serverUrl: 'wss://livekit.example.test',
   });
 });
 
@@ -257,6 +302,29 @@ test('collab room snapshot hydrates mirrored room state without touching local r
       tiles: [0],
       furniture: [],
     },
+  });
+});
+
+test('collab room readiness updates are stored per room without disturbing room membership', () => {
+  const initial = {
+    ...createCollabState(),
+    roomId: 'room-host',
+    role: 'guest' as const,
+  };
+
+  const updated = applyCollabMessage(initial, {
+    type: 'collabRoomEvent',
+    roomId: 'room-host',
+    event: {
+      type: 'liveKitCallReadiness',
+      readiness: 'guest-can-join-via-host',
+    },
+  });
+
+  assert.equal(updated.roomId, 'room-host');
+  assert.equal(updated.role, 'guest');
+  assert.deepEqual(updated.roomCallReadiness, {
+    'room-host': 'guest-can-join-via-host',
   });
 });
 

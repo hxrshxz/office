@@ -23,6 +23,10 @@ export interface LiveKitTokenRequest {
   participantName?: string;
 }
 
+export interface LiveKitTokenIssuer {
+  kind: 'host-extension' | 'collab-backend' | 'hosted-service';
+}
+
 export interface LiveKitTokenResponse {
   /** Signed JWT token */
   token: string;
@@ -30,6 +34,10 @@ export interface LiveKitTokenResponse {
   serverUrl: string;
   /** Room name encoded in the token */
   roomName: string;
+  /** ISO timestamp when the token expires */
+  expiresAt: string;
+  /** Describes who issued the token */
+  issuedBy: LiveKitTokenIssuer;
 }
 
 export interface CallServerInfo {
