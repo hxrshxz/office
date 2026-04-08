@@ -12,7 +12,13 @@ test('settings modal saves collab and livekit settings together', async () => {
   assert.deepEqual(
     buildSettingsMessage(
       { mode: 'local', backendUrl: '' },
-      { apiKey: 'API123', apiSecret: 'secret-123', serverUrl: 'wss://livekit.example.test' },
+      {
+        manual: {
+          apiKey: 'API123',
+          apiSecret: 'secret-123',
+          serverUrl: 'wss://livekit.example.test',
+        },
+      },
     ),
     {
       type: 'saveSettings',
@@ -22,9 +28,11 @@ test('settings modal saves collab and livekit settings together', async () => {
           backendUrl: '',
         },
         livekit: {
-          apiKey: 'API123',
-          apiSecret: 'secret-123',
-          serverUrl: 'wss://livekit.example.test',
+          manual: {
+            apiKey: 'API123',
+            apiSecret: 'secret-123',
+            serverUrl: 'wss://livekit.example.test',
+          },
         },
       },
     },
@@ -37,7 +45,13 @@ test('settings modal message builder preserves internet backend alongside liveki
   assert.deepEqual(
     buildSettingsMessage(
       { mode: 'internet', backendUrl: 'https://collab.example.test' },
-      { apiKey: 'API123', apiSecret: 'secret-123', serverUrl: 'wss://livekit.example.test' },
+      {
+        manual: {
+          apiKey: 'API123',
+          apiSecret: 'secret-123',
+          serverUrl: 'wss://livekit.example.test',
+        },
+      },
     ),
     {
       type: 'saveSettings',
@@ -47,16 +61,42 @@ test('settings modal message builder preserves internet backend alongside liveki
           backendUrl: 'https://collab.example.test',
         },
         livekit: {
-          apiKey: 'API123',
-          apiSecret: 'secret-123',
-          serverUrl: 'wss://livekit.example.test',
+          manual: {
+            apiKey: 'API123',
+            apiSecret: 'secret-123',
+            serverUrl: 'wss://livekit.example.test',
+          },
         },
       },
     },
   );
 });
 
-test('settings modal renders livekit fields when open', () => {
+test('settings modal message builder does not include setup tokens in shared collab config payloads', async () => {
+  const { buildSettingsMessage } = await import('../src/components/settingsModalMessage.ts');
+
+  assert.deepEqual(
+    buildSettingsMessage(
+      {
+        mode: 'internet',
+        backendUrl: 'https://collab.example.test',
+      },
+      {
+        manual: {
+          apiKey: 'API123',
+          apiSecret: 'secret-123',
+          serverUrl: 'wss://livekit.example.test',
+        },
+      },
+    ).settings.collab,
+    {
+      mode: 'internet',
+      backendUrl: 'https://collab.example.test',
+    },
+  );
+});
+
+test('settings modal renders advanced self-hosted status instead of first-class raw livekit copy', () => {
   const markup = renderToStaticMarkup(
     React.createElement(SettingsModal, {
       isOpen: true,
@@ -67,6 +107,11 @@ test('settings modal renders livekit fields when open', () => {
       onToggleAlwaysShowOverlay: () => {},
       externalAssetDirectories: [],
       collabConfig: { mode: 'local', backendUrl: '' },
+      livekitConfig: {
+        configured: true,
+        source: 'setup-token',
+        serverUrl: 'wss://livekit.example.test',
+      },
       watchAllSessions: false,
       onToggleWatchAllSessions: () => {},
       subagentDisplay: 'info',
@@ -74,7 +119,6 @@ test('settings modal renders livekit fields when open', () => {
     }),
   );
 
-  assert.match(markup, /LiveKit API Key/);
-  assert.match(markup, /LiveKit API Secret/);
-  assert.match(markup, /LiveKit Server URL/);
+  assert.match(markup, /Advanced Self-Hosted/);
+  assert.doesNotMatch(markup, /LiveKit API Key<\/span>/);
 });

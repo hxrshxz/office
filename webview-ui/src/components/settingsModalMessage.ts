@@ -1,9 +1,14 @@
 import type { CollabConfig } from '../collab/types.js';
 
 export interface LiveKitSettings {
-  apiKey?: string;
-  apiSecret?: string;
+  configured?: boolean;
+  source?: 'setup-token' | 'manual';
   serverUrl?: string;
+  manual?: {
+    apiKey?: string;
+    apiSecret?: string;
+    serverUrl?: string;
+  };
 }
 
 export function buildSettingsMessage(
@@ -11,13 +16,19 @@ export function buildSettingsMessage(
   livekit: LiveKitSettings,
 ): {
   type: 'saveSettings';
-  settings: { collab: CollabConfig; livekit: LiveKitSettings };
+  settings: {
+    collab: Pick<CollabConfig, 'mode' | 'backendUrl'>;
+    livekit: { manual?: NonNullable<LiveKitSettings['manual']> };
+  };
 } {
   return {
     type: 'saveSettings',
     settings: {
-      collab,
-      livekit,
+      collab: {
+        ...(collab.mode ? { mode: collab.mode } : {}),
+        ...(typeof collab.backendUrl === 'string' ? { backendUrl: collab.backendUrl } : {}),
+      },
+      livekit: livekit.manual ? { manual: livekit.manual } : {},
     },
   };
 }

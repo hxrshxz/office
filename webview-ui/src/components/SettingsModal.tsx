@@ -55,9 +55,11 @@ export function SettingsModal({
   const [soundLocal, setSoundLocal] = useState(isSoundEnabled);
   const [collabMode, setCollabMode] = useState<'local' | 'internet'>(collabConfig?.mode ?? 'local');
   const [collabBackendUrl, setCollabBackendUrl] = useState(collabConfig?.backendUrl ?? '');
-  const [livekitApiKey, setLivekitApiKey] = useState(livekitConfig?.apiKey ?? '');
-  const [livekitApiSecret, setLivekitApiSecret] = useState(livekitConfig?.apiSecret ?? '');
-  const [livekitServerUrl, setLivekitServerUrl] = useState(livekitConfig?.serverUrl ?? '');
+  const [livekitApiKey, setLivekitApiKey] = useState(livekitConfig?.manual?.apiKey ?? '');
+  const [livekitApiSecret, setLivekitApiSecret] = useState(livekitConfig?.manual?.apiSecret ?? '');
+  const [livekitServerUrl, setLivekitServerUrl] = useState(
+    livekitConfig?.manual?.serverUrl ?? livekitConfig?.serverUrl ?? '',
+  );
 
   const postSettings = (
     nextCollab: CollabConfig,
@@ -65,12 +67,21 @@ export function SettingsModal({
   ) => {
     vscode.postMessage(
       buildSettingsMessage(nextCollab, {
-        apiKey: nextLiveKit.apiKey.trim(),
-        apiSecret: nextLiveKit.apiSecret.trim(),
-        serverUrl: nextLiveKit.serverUrl.trim(),
+        manual: {
+          apiKey: nextLiveKit.apiKey.trim(),
+          apiSecret: nextLiveKit.apiSecret.trim(),
+          serverUrl: nextLiveKit.serverUrl.trim(),
+        },
       }),
     );
   };
+
+  const liveKitStatusLabel =
+    livekitConfig?.configured === true
+      ? livekitConfig.source === 'setup-token'
+        ? 'Configured via setup token'
+        : 'Manual config'
+      : 'Not configured';
 
   if (!isOpen) return null;
 
@@ -239,7 +250,11 @@ export function SettingsModal({
         ))}
         <div style={{ padding: '6px 10px', borderTop: '1px solid var(--pixel-border)' }}>
           <div style={{ fontSize: '20px', color: 'rgba(255, 255, 255, 0.9)', marginBottom: 6 }}>
-            Collaboration
+            Advanced Self-Hosted
+          </div>
+          <div style={{ fontSize: '16px', color: 'rgba(255, 255, 255, 0.6)', marginBottom: 6 }}>
+            {liveKitStatusLabel}
+            {livekitConfig?.serverUrl ? ` (${livekitConfig.serverUrl})` : ''}
           </div>
           <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
             <button
@@ -339,7 +354,7 @@ export function SettingsModal({
               marginTop: 8,
             }}
           >
-            <span>LiveKit API Key</span>
+            <span>API Key</span>
             <input
               value={livekitApiKey}
               onChange={(event) => {
@@ -378,7 +393,7 @@ export function SettingsModal({
               marginTop: 8,
             }}
           >
-            <span>LiveKit API Secret</span>
+            <span>API Secret</span>
             <input
               value={livekitApiSecret}
               onChange={(event) => {
@@ -417,7 +432,7 @@ export function SettingsModal({
               marginTop: 8,
             }}
           >
-            <span>LiveKit Server URL</span>
+            <span>Server URL</span>
             <input
               value={livekitServerUrl}
               onChange={(event) => {
