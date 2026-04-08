@@ -171,10 +171,11 @@ export interface SettingsLoadedMessage {
   collab?: {
     mode?: 'local' | 'internet';
     backendUrl?: string;
+    setupTokenResult?: 'success' | 'error';
   };
   livekit?: {
-    apiKey?: string;
-    apiSecret?: string;
+    configured?: boolean;
+    source?: 'setup-token' | 'manual';
     serverUrl?: string;
   };
   speechBridge?: SpeechBridgeBootstrapState;

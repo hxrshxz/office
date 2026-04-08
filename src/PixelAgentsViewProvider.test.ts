@@ -58,6 +58,25 @@ type ModuleWithLoad = typeof Module & {
   _load: (request: string, parent: unknown, isMain: boolean) => unknown;
 };
 
+function createSetupToken(payload: {
+  collab?: { mode?: 'local' | 'internet'; backendUrl?: string };
+  livekit: { apiKey: string; apiSecret: string; serverUrl: string };
+}): string {
+  return `pa_setup_v1_${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')}`;
+}
+
+const validSetupToken = createSetupToken({
+  collab: {
+    mode: 'internet',
+    backendUrl: 'https://collab.example.test',
+  },
+  livekit: {
+    apiKey: 'lk-api',
+    apiSecret: 'lk-secret',
+    serverUrl: 'wss://livekit.example.test',
+  },
+});
+
 function createMemento(): MementoStub {
   const store = new Map<string, unknown>();
   return {
@@ -199,6 +218,7 @@ async function main(): Promise<void> {
       apiKey?: string;
       apiSecret?: string;
       serverUrl?: string;
+      source?: 'setup-token' | 'manual';
     };
     speech?: {
       enabled?: boolean;
@@ -461,6 +481,7 @@ async function main(): Promise<void> {
             apiKey?: string;
             apiSecret?: string;
             serverUrl?: string;
+            source?: 'setup-token' | 'manual';
           };
           speech?: {
             enabled?: boolean;
@@ -1456,7 +1477,7 @@ async function main(): Promise<void> {
       }
     });
 
-    await run('round-trips livekit settings through saveSettings responses', async () => {
+    await run('redeems a setup token and returns sanitized livekit status', async () => {
       persistedConfig = {
         externalAssetDirectories: [],
         collab: undefined,
@@ -1479,11 +1500,7 @@ async function main(): Promise<void> {
       await emit({
         type: 'saveSettings',
         settings: {
-          livekit: {
-            apiKey: 'API123',
-            apiSecret: 'secret-123',
-            serverUrl: 'wss://livekit.example.test',
-          },
+          setupToken: validSetupToken,
         },
       });
 
@@ -1491,14 +1508,239 @@ async function main(): Promise<void> {
         (message) => message.type === 'settingsLoaded',
       );
 
+      assert.deepEqual(persistedConfig.collab, {
+        mode: 'internet',
+        backendUrl: 'https://collab.example.test',
+      });
+      assert.deepEqual(persistedConfig.livekit, {
+        apiKey: 'lk-api',
+        apiSecret: 'lk-secret',
+        serverUrl: 'wss://livekit.example.test',
+        source: 'setup-token',
+      });
+      assert.equal(JSON.stringify(persistedConfig).includes('setupToken'), false);
       assert.deepEqual(settingsLoaded?.livekit, {
-        apiKey: 'API123',
-        apiSecret: 'secret-123',
+        configured: true,
+        source: 'setup-token',
         serverUrl: 'wss://livekit.example.test',
       });
 
       provider.dispose();
     });
+
+    await run(
+      'reports setup-token apply failure without clearing the previous persisted livekit config',
+      async () => {
+        persistedConfig = {
+          externalAssetDirectories: [],
+          collab: {
+            mode: 'internet',
+            backendUrl: 'https://collab.example.test',
+          },
+          livekit: {
+            apiKey: 'lk-api',
+            apiSecret: 'lk-secret',
+            serverUrl: 'wss://livekit.example.test',
+          },
+          speech: undefined,
+        };
+
+        const { webview, emit } = createWebview();
+        const provider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+
+        provider.resolveWebviewView({ webview } as any);
+        releaseRestore = null;
+        const readyPromise = emit({ type: 'webviewReady' });
+        await Promise.resolve();
+        const restore = releaseRestore as (() => void) | null;
+        assert.ok(restore, 'restore resolver should be captured');
+        restore();
+        await readyPromise;
+        webview.postedMessages.length = 0;
+
+        await emit({
+          type: 'saveSettings',
+          settings: {
+            setupToken: 'pa_setup_v1_invalid',
+          },
+        });
+
+        const settingsLoadedMessages = webview.postedMessages.filter(
+          (message) => message.type === 'settingsLoaded',
+        );
+        const settingsLoaded = settingsLoadedMessages[settingsLoadedMessages.length - 1];
+
+        assert.deepEqual(persistedConfig.livekit, {
+          apiKey: 'lk-api',
+          apiSecret: 'lk-secret',
+          serverUrl: 'wss://livekit.example.test',
+        });
+        assert.deepEqual(settingsLoaded?.livekit, {
+          configured: true,
+          source: 'manual',
+          serverUrl: 'wss://livekit.example.test',
+        });
+        assert.equal(
+          (settingsLoaded as { collab?: { setupTokenResult?: string } } | undefined)?.collab
+            ?.setupTokenResult,
+          'error',
+        );
+        assert.match(errorMessages[errorMessages.length - 1] ?? '', /invalid setup token/i);
+
+        provider.dispose();
+      },
+    );
+
+    await run(
+      'preserves setup-token livekit config when advanced settings save sends incomplete manual fields',
+      async () => {
+        persistedConfig = {
+          externalAssetDirectories: [],
+          collab: undefined,
+          livekit: undefined,
+          speech: undefined,
+        };
+
+        const { webview, emit } = createWebview();
+        const provider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+
+        provider.resolveWebviewView({ webview } as any);
+
+        await emit({
+          type: 'saveSettings',
+          settings: {
+            setupToken: validSetupToken,
+          },
+        });
+
+        await emit({
+          type: 'saveSettings',
+          settings: {
+            collab: {
+              mode: 'local',
+              backendUrl: 'http://127.0.0.1:8787',
+            },
+            livekit: {
+              manual: {
+                apiKey: '',
+                apiSecret: '',
+                serverUrl: 'wss://livekit.example.test',
+              },
+            },
+          },
+        });
+
+        const settingsLoadedMessages = webview.postedMessages.filter(
+          (message) => message.type === 'settingsLoaded',
+        );
+        const settingsLoaded = settingsLoadedMessages[settingsLoadedMessages.length - 1];
+
+        assert.deepEqual(persistedConfig.collab, {
+          mode: 'local',
+          backendUrl: 'http://127.0.0.1:8787',
+        });
+        assert.deepEqual(persistedConfig.livekit, {
+          apiKey: 'lk-api',
+          apiSecret: 'lk-secret',
+          serverUrl: 'wss://livekit.example.test',
+          source: 'setup-token',
+        });
+        assert.deepEqual(settingsLoaded?.livekit, {
+          configured: true,
+          source: 'setup-token',
+          serverUrl: 'wss://livekit.example.test',
+        });
+
+        provider.dispose();
+      },
+    );
+
+    await run(
+      'restores setup-token livekit source when bootstrapping from persisted config',
+      async () => {
+        persistedConfig = {
+          externalAssetDirectories: [],
+          collab: {
+            mode: 'internet',
+            backendUrl: 'https://collab.example.test',
+          },
+          livekit: {
+            apiKey: 'lk-api',
+            apiSecret: 'lk-secret',
+            serverUrl: 'wss://livekit.example.test',
+            source: 'setup-token',
+          },
+          speech: undefined,
+        };
+
+        const globalState = createMemento();
+        const { webview, emit } = createWebview();
+        const provider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState,
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+
+        provider.resolveWebviewView({ webview } as any);
+
+        await emit({
+          type: 'saveSettings',
+          settings: {
+            setupToken: validSetupToken,
+          },
+        });
+
+        const reloadedWebview = createWebview();
+        const reloadedProvider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState,
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+
+        reloadedProvider.resolveWebviewView({ webview: reloadedWebview.webview } as any);
+        releaseRestore = null;
+        const readyPromise = reloadedWebview.emit({ type: 'webviewReady' });
+        await Promise.resolve();
+        const restore = releaseRestore as (() => void) | null;
+        assert.ok(restore, 'restore resolver should be captured');
+        restore();
+        await readyPromise;
+
+        const settingsLoaded = reloadedWebview.webview.postedMessages.find(
+          (message) => message.type === 'settingsLoaded',
+        );
+
+        assert.deepEqual(settingsLoaded?.livekit, {
+          configured: true,
+          source: 'setup-token',
+          serverUrl: 'wss://livekit.example.test',
+        });
+        assert.equal(JSON.stringify(persistedConfig).includes('setupToken'), false);
+
+        provider.dispose();
+        reloadedProvider.dispose();
+      },
+    );
 
     await run('republishes host call readiness after livekit settings are saved', async () => {
       persistedConfig = {

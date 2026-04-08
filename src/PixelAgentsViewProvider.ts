@@ -64,6 +64,7 @@ import {
 import type { LayoutWatcher } from './layoutPersistence.js';
 import { readLayoutFromFile, watchLayoutFile, writeLayoutToFile } from './layoutPersistence.js';
 import { startCallServer, stopCallServer } from './livekit/callServer.js';
+import { parseSetupToken } from './livekit/setupToken.js';
 import { generateToken, getLiveKitConfig } from './livekit/tokenService.js';
 import type { CallServerInfo, LiveKitTokenResponse } from './livekit/types.js';
 import type { OpenCodeOfficeEvent } from './openCodeActivitySource.js';
@@ -72,6 +73,14 @@ import { deliverPromptToAgent } from './promptDelivery.js';
 import { getOpenCodeLaunchFailureMessage } from './runtimeAdapter.js';
 import { getSpeechBridgeConfigState, HandyBridgeRuntime } from './speech/index.js';
 import type { AgentState, OpenCodeActivityTransport, SettingsLoadedMessage } from './types.js';
+
+function normalizeConfiguredString(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const normalized = value.trim();
+  return normalized.length > 0 ? normalized : undefined;
+}
 
 export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
   nextAgentId = { current: 1 };
@@ -141,6 +150,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
   private roomSnapshotSubscription: { dispose(): void } | null = null;
   private roomEventSubscription: { dispose(): void } | null = null;
   private speechBridgeRuntime: HandyBridgeRuntime | null = null;
+  private liveKitConfigSource: 'setup-token' | 'manual' | null = null;
 
   constructor(private readonly context: vscode.ExtensionContext) {}
 
@@ -275,6 +285,18 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
         ? { errorMessage: this.localCollabServerState.errorMessage }
         : {}),
     });
+  }
+
+  private buildSanitizedLiveKitSettings(): SettingsLoadedMessage['livekit'] {
+    const config = readConfig().livekit;
+    if (!config?.apiKey || !config?.apiSecret || !config?.serverUrl) {
+      return { configured: false };
+    }
+    return {
+      configured: true,
+      source: config.source ?? this.liveKitConfigSource ?? 'manual',
+      serverUrl: config.serverUrl,
+    };
   }
 
   private async clearCollabRoomState(): Promise<void> {
@@ -1162,29 +1184,92 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
         }
       } else if (message.type === 'saveSettings') {
         const config = readConfig();
+        let setupTokenResult: 'success' | 'error' | undefined;
         const nextCollab =
           message.settings && typeof message.settings === 'object' && 'collab' in message.settings
             ? (message.settings.collab as
                 | { mode?: 'local' | 'internet'; backendUrl?: string }
                 | undefined)
             : undefined;
+        const setupToken =
+          message.settings &&
+          typeof message.settings === 'object' &&
+          'setupToken' in message.settings
+            ? (message.settings.setupToken as string | undefined)
+            : undefined;
         const nextLiveKit =
           message.settings && typeof message.settings === 'object' && 'livekit' in message.settings
             ? (message.settings.livekit as
-                | { apiKey?: string; apiSecret?: string; serverUrl?: string }
+                | {
+                    manual?: { apiKey?: string; apiSecret?: string; serverUrl?: string };
+                  }
                 | undefined)
             : undefined;
-        writeConfig({
-          ...config,
-          ...(nextCollab ? { collab: nextCollab } : {}),
-          ...(nextLiveKit ? { livekit: nextLiveKit } : {}),
-        });
+        try {
+          if (setupToken) {
+            const resolvedConfig = parseSetupToken(setupToken);
+            this.liveKitConfigSource = 'setup-token';
+            writeConfig({
+              ...config,
+              ...(resolvedConfig.collab ? { collab: resolvedConfig.collab } : {}),
+              livekit: {
+                ...resolvedConfig.livekit,
+                source: 'setup-token',
+              },
+            });
+            setupTokenResult = 'success';
+          } else {
+            const manualLiveKit = nextLiveKit?.manual;
+            const normalizedManualLiveKit = manualLiveKit
+              ? {
+                  apiKey: normalizeConfiguredString(manualLiveKit.apiKey),
+                  apiSecret: normalizeConfiguredString(manualLiveKit.apiSecret),
+                  serverUrl: normalizeConfiguredString(manualLiveKit.serverUrl),
+                }
+              : undefined;
+            const hasCompleteManualLiveKitConfig = Boolean(
+              normalizedManualLiveKit?.apiKey &&
+              normalizedManualLiveKit.apiSecret &&
+              normalizedManualLiveKit.serverUrl,
+            );
+            if (hasCompleteManualLiveKitConfig) {
+              this.liveKitConfigSource = 'manual';
+            }
+            writeConfig({
+              ...config,
+              ...(nextCollab
+                ? {
+                    collab: {
+                      ...(nextCollab.mode ? { mode: nextCollab.mode } : {}),
+                      ...(nextCollab.backendUrl ? { backendUrl: nextCollab.backendUrl } : {}),
+                    },
+                  }
+                : {}),
+              ...(hasCompleteManualLiveKitConfig
+                ? {
+                    livekit: {
+                      ...normalizedManualLiveKit,
+                      source: 'manual',
+                    },
+                  }
+                : {}),
+            });
+          }
+        } catch (error) {
+          setupTokenResult = 'error';
+          void vscode.window.showErrorMessage(
+            error instanceof Error ? error.message : 'Invalid setup token',
+          );
+        }
         await this.recreateRoomClient();
         await this.publishRoomCallReadiness();
         this.webview?.postMessage({
           type: 'settingsLoaded',
-          collab: readConfig().collab,
-          livekit: readConfig().livekit,
+          collab: {
+            ...readConfig().collab,
+            ...(setupTokenResult ? { setupTokenResult } : {}),
+          },
+          livekit: this.buildSanitizedLiveKitSettings(),
           capabilities: {
             collab: {
               rooms: true,
@@ -1247,6 +1332,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
         }
         this.watchAllSessions.current = watchAllSessions;
         const config = readConfig();
+        this.liveKitConfigSource = config.livekit?.source ?? null;
         const speechBridge = await this.resetSpeechBridgeRuntime().getBootstrapState();
         const settingsLoaded: SettingsLoadedMessage = {
           type: 'settingsLoaded',
@@ -1258,7 +1344,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           subagentDisplay,
           externalAssetDirectories: config.externalAssetDirectories,
           collab: config.collab,
-          livekit: config.livekit,
+          livekit: this.buildSanitizedLiveKitSettings(),
           speechBridge,
           capabilities: {
             collab: {
