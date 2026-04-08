@@ -68,6 +68,7 @@ async function main(): Promise<void> {
         apiKey: '  API123  ',
         apiSecret: '  secret-123  ',
         serverUrl: '  wss://livekit.example.test  ',
+        source: 'setup-token',
       },
     });
 
@@ -75,7 +76,31 @@ async function main(): Promise<void> {
       apiKey: 'API123',
       apiSecret: 'secret-123',
       serverUrl: 'wss://livekit.example.test',
+      source: 'setup-token',
     });
+
+    assert.deepEqual(
+      readConfigFromJson({
+        externalAssetDirectories: [],
+        collab: { mode: 'internet', backendUrl: ' https://collab.example.test ' },
+        livekit: {
+          apiKey: ' lk-api ',
+          apiSecret: ' lk-secret ',
+          serverUrl: ' wss://livekit.example.test ',
+          source: 'setup-token',
+        },
+      }),
+      {
+        externalAssetDirectories: [],
+        collab: { mode: 'internet', backendUrl: 'https://collab.example.test' },
+        livekit: {
+          apiKey: 'lk-api',
+          apiSecret: 'lk-secret',
+          serverUrl: 'wss://livekit.example.test',
+          source: 'setup-token',
+        },
+      },
+    );
 
     assert.deepEqual(
       readConfigFromJson({

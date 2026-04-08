@@ -15,6 +15,7 @@ export interface PixelAgentsLiveKitConfig {
   apiKey?: string;
   apiSecret?: string;
   serverUrl?: string;
+  source?: 'setup-token' | 'manual';
 }
 
 export interface PixelAgentsCollabConfig {
@@ -71,6 +72,7 @@ export function readConfigFromJson(parsed: Partial<PixelAgentsConfig>): PixelAge
   const lkApiKey = normalizeConfiguredValue(parsedLiveKit?.apiKey);
   const lkApiSecret = normalizeConfiguredValue(parsedLiveKit?.apiSecret);
   const lkServerUrl = normalizeConfiguredValue(parsedLiveKit?.serverUrl);
+  const lkSource = parsedLiveKit?.source === 'setup-token' ? 'setup-token' : 'manual';
   const parsedCollab = parsed.collab;
   const hasCollabConfig = parsedCollab && typeof parsedCollab === 'object';
   const collabMode = normalizeCollabMode(parsedCollab?.mode);
@@ -95,6 +97,7 @@ export function readConfigFromJson(parsed: Partial<PixelAgentsConfig>): PixelAge
             ...(lkApiKey ? { apiKey: lkApiKey } : {}),
             ...(lkApiSecret ? { apiSecret: lkApiSecret } : {}),
             ...(lkServerUrl ? { serverUrl: lkServerUrl } : {}),
+            ...(lkApiKey && lkApiSecret && lkServerUrl ? { source: lkSource } : {}),
           },
         }
       : {}),
