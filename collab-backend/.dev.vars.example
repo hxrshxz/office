@@ -1,0 +1,5 @@
+JWT_SECRET=dev-secret-change-me
+LIVEKIT_API_KEY=
+LIVEKIT_API_SECRET=
+LIVEKIT_SERVER_URL=
+ADMIN_SECRET=dev-admin-secret
