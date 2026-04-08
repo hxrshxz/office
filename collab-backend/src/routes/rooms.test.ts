@@ -184,6 +184,29 @@ describe('Room routes', () => {
       expect(mock.captured[0].url).toBe('https://do/join');
       expect(mock.captured[0].headers['x-room-id']).toBe('room-xyz');
     });
+
+    it('forwards hosted room auth metadata to the DO join path', async () => {
+      const joinBody = JSON.stringify({
+        roomAuth: {
+          roomId: 'room-xyz',
+          expiresAt: '2026-04-08T12:00:00.000Z',
+          signature: 'signed-invite',
+        },
+      });
+
+      await app.fetch(
+        new Request('http://localhost/rooms/room-xyz/join', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: joinBody,
+        }),
+        env,
+      );
+
+      expect(mock.captured[0].body).toBe(joinBody);
+    });
   });
 
   describe('POST /rooms/:roomId/snapshot', () => {
@@ -333,6 +356,32 @@ describe('Room routes', () => {
       for (const cap of mock.captured) {
         expect(cap.headers['x-collab-session-id']).toBe('sess-fwd');
       }
+    });
+
+    it('preserves the host session header on livekit token responses', async () => {
+      mock = createMockROOMS(new Response(null, { status: 204 }));
+      env = createEnv(mock.namespace);
+
+      await app.fetch(
+        new Request('http://localhost/rooms/r1/livekit-token-response', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-collab-session-id': 'sess-host',
+          },
+          body: JSON.stringify({
+            type: 'liveKitTokenResponse',
+            roomId: 'r1',
+            requestId: 'req-1',
+            ok: false,
+            error: 'denied',
+          }),
+        }),
+        env,
+      );
+
+      expect(mock.captured[0].url).toBe('https://do/livekit-token-response');
+      expect(mock.captured[0].headers['x-collab-session-id']).toBe('sess-host');
     });
   });
 });

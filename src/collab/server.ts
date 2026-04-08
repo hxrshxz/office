@@ -54,6 +54,7 @@ interface RoomSessionRecord {
 
 interface RoomRecord {
   roomId: string;
+  hostSessionId: string;
   snapshot: CollabRoomSnapshot | null;
   events: OfficeEvent[];
   sessions: Map<string, RoomSessionRecord>;
@@ -206,6 +207,29 @@ function requireRoomSession(
   return session;
 }
 
+function requireHostRoomSession(
+  room: RoomRecord,
+  request: IncomingMessage,
+  response: ServerResponse,
+): RoomSessionRecord | null {
+  const session = requireRoomSession(room, request, response);
+  if (!session) {
+    return null;
+  }
+  if (session.sessionId !== room.hostSessionId) {
+    writeJson(response, 403, { error: 'Host authority required' });
+    return null;
+  }
+  return session;
+}
+
+function isRoomScopedToCurrentRoom(
+  roomId: string,
+  options: { scope: 'global' | 'room'; roomId?: string },
+): boolean {
+  return options.scope !== 'room' || options.roomId === roomId;
+}
+
 export async function startCollabServer(
   options: CollabServerOptions = {},
 ): Promise<StartedCollabServer> {
@@ -236,6 +260,7 @@ export async function startCollabServer(
       const hostSession = createRoomSession(roomId, 'host');
       const room: RoomRecord = {
         roomId,
+        hostSessionId: hostSession.sessionId,
         snapshot: null,
         events: [],
         sessions: new Map([[hostSession.sessionId, hostSession]]),
@@ -276,6 +301,10 @@ export async function startCollabServer(
     }
 
     if (segments.length === 3 && segments[2] === 'snapshot') {
+      if (session.sessionId !== room.hostSessionId) {
+        writeJson(response, 403, { error: 'Host authority required' });
+        return;
+      }
       const snapshot = await readJsonBody<CollabRoomSnapshot>(request);
       if (!snapshot) {
         writeJson(response, 400, { error: 'Missing snapshot payload' });
@@ -297,6 +326,10 @@ export async function startCollabServer(
     }
 
     if (segments.length === 3 && segments[2] === 'event') {
+      if (session.sessionId !== room.hostSessionId) {
+        writeJson(response, 403, { error: 'Host authority required' });
+        return;
+      }
       const event = await readJsonBody<OfficeEvent>(request);
       if (!event) {
         writeJson(response, 400, { error: 'Missing event payload' });
@@ -366,6 +399,12 @@ export async function startCollabServer(
         writeJson(response, 400, { error: 'Missing LiveKit token request payload' });
         return;
       }
+      if (tokenRequest.roomId !== roomId || tokenRequest.callScope !== 'room') {
+        writeJson(response, 400, {
+          error: 'LiveKit token request must target the active room',
+        });
+        return;
+      }
       room.pendingLiveKitTokenRequests.set(tokenRequest.requestId, session.sessionId);
       const hostSessionIds = [...room.sessions.values()]
         .filter((entry) => entry.role === 'host')
@@ -380,6 +419,9 @@ export async function startCollabServer(
     }
 
     if (segments.length === 3 && segments[2] === 'livekit-token-response') {
+      if (!requireHostRoomSession(room, request, response)) {
+        return;
+      }
       const tokenResponse = await readJsonBody<LiveKitTokenResponseMessage>(request);
       if (!tokenResponse) {
         writeJson(response, 400, { error: 'Missing LiveKit token response payload' });
@@ -429,6 +471,10 @@ export async function startCollabServer(
         writeJson(response, 400, { error: 'Missing call join payload' });
         return;
       }
+      if (!isRoomScopedToCurrentRoom(roomId, options)) {
+        writeJson(response, 400, { error: 'Call join payload must target the active room' });
+        return;
+      }
       const key = getCallKey(options);
       let members = room.callParticipants.get(key);
       if (!members) {
@@ -446,6 +492,10 @@ export async function startCollabServer(
         writeJson(response, 400, { error: 'Missing call leave payload' });
         return;
       }
+      if (!isRoomScopedToCurrentRoom(roomId, options)) {
+        writeJson(response, 400, { error: 'Call leave payload must target the active room' });
+        return;
+      }
       room.callParticipants.get(getCallKey(options))?.delete(session.sessionId);
       writeEmpty(response, 204);
       return;
@@ -455,6 +505,10 @@ export async function startCollabServer(
       const signal = await readJsonBody<SignalingEnvelope>(request);
       if (!signal) {
         writeJson(response, 400, { error: 'Missing call signal payload' });
+        return;
+      }
+      if (!isRoomScopedToCurrentRoom(roomId, signal)) {
+        writeJson(response, 400, { error: 'Call signal payload must target the active room' });
         return;
       }
       const joinedSessionIds = room.callParticipants.get(getCallKey(signal)) ?? new Set<string>();

@@ -19,25 +19,35 @@ function getDOStub(env: Env, roomId: string): DurableObjectStub {
 
 function forwardHeaders(request: Request, roomId: string, sessionId?: string): Headers {
   const headers = new Headers(request.headers);
+  const requestUrl = new URL(request.url);
   headers.set('x-room-id', roomId);
+  headers.set('x-backend-url', `${requestUrl.protocol}//${requestUrl.host}`);
   if (sessionId) {
     headers.set('x-collab-session-id', sessionId);
   }
   return headers;
 }
 
-function forwardPost(
+async function readForwardBody(request: Request): Promise<ArrayBuffer | undefined> {
+  if (!request.body) {
+    return undefined;
+  }
+  return request.arrayBuffer();
+}
+
+async function forwardPost(
   stub: DurableObjectStub,
   internalPath: string,
   request: Request,
   roomId: string,
 ): Promise<Response> {
   const sessionId = request.headers.get('x-collab-session-id') ?? undefined;
+  const body = await readForwardBody(request);
   return stub.fetch(
     new Request(`https://do${internalPath}`, {
       method: 'POST',
       headers: forwardHeaders(request, roomId, sessionId),
-      body: request.body,
+      body,
     }),
   );
 }
@@ -62,10 +72,12 @@ rooms.post('/:roomId', async (c) => {
 rooms.post('/:roomId/join', async (c) => {
   const roomId = c.req.param('roomId');
   const stub = getDOStub(c.env, roomId);
+  const body = await readForwardBody(c.req.raw);
   return stub.fetch(
     new Request('https://do/join', {
       method: 'POST',
       headers: forwardHeaders(c.req.raw, roomId),
+      body,
     }),
   );
 });

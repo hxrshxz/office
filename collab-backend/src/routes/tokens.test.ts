@@ -117,7 +117,7 @@ describe('POST /api/setup-token/issue', () => {
     expect(body.error).toBe('Admin secret not configured');
   });
 
-  it('returns 200 with a pa_setup_v1_ prefixed token on valid auth', async () => {
+  it('returns 200 with a pa_setup_v2_ prefixed token on valid auth', async () => {
     const app = createTestApp();
     const res = await issueToken(app, {
       authHeader: VALID_AUTH,
@@ -126,39 +126,39 @@ describe('POST /api/setup-token/issue', () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { token: string };
     expect(body.token).toBeDefined();
-    expect(body.token.startsWith('pa_setup_v1_')).toBe(true);
+    expect(body.token.startsWith('pa_setup_v2_')).toBe(true);
   });
 
-  it('token decodes to valid JSON with version, livekit, and collab fields', async () => {
+  it('token decodes to valid JSON with invite bootstrap data and no signing secret', async () => {
     const app = createTestApp();
     const res = await issueToken(app, {
       authHeader: VALID_AUTH,
       env: fullEnv,
     });
     const { token } = (await res.json()) as { token: string };
-    const encoded = token.replace('pa_setup_v1_', '');
+    const encoded = token.replace('pa_setup_v2_', '');
     const decoded = JSON.parse(base64UrlDecode(encoded)) as Record<string, unknown>;
 
-    expect(decoded.version).toBe(1);
+    expect(decoded.version).toBe(2);
     expect(decoded.livekit).toBeDefined();
     expect(decoded.collab).toBeDefined();
+    expect((decoded.livekit as { apiSecret?: string } | null)?.apiSecret).toBeUndefined();
   });
 
-  it('token contains LiveKit config when env vars are set', async () => {
+  it('token contains hosted LiveKit metadata when env vars are set', async () => {
     const app = createTestApp();
     const res = await issueToken(app, {
       authHeader: VALID_AUTH,
       env: fullEnv,
     });
     const { token } = (await res.json()) as { token: string };
-    const decoded = JSON.parse(base64UrlDecode(token.replace('pa_setup_v1_', ''))) as {
-      livekit: { apiKey: string; apiSecret: string; serverUrl: string } | null;
+    const decoded = JSON.parse(base64UrlDecode(token.replace('pa_setup_v2_', ''))) as {
+      livekit: { serverUrl: string; source: string } | null;
     };
 
     expect(decoded.livekit).not.toBeNull();
-    expect(decoded.livekit!.apiKey).toBe('lk-key');
-    expect(decoded.livekit!.apiSecret).toBe('lk-secret');
     expect(decoded.livekit!.serverUrl).toBe('wss://lk.example.com');
+    expect(decoded.livekit!.source).toBe('hosted');
   });
 
   it('token has livekit: null when LiveKit env vars are missing', async () => {
@@ -172,7 +172,7 @@ describe('POST /api/setup-token/issue', () => {
       env: envNoLK,
     });
     const { token } = (await res.json()) as { token: string };
-    const decoded = JSON.parse(base64UrlDecode(token.replace('pa_setup_v1_', ''))) as {
+    const decoded = JSON.parse(base64UrlDecode(token.replace('pa_setup_v2_', ''))) as {
       livekit: unknown;
     };
 
@@ -186,12 +186,19 @@ describe('POST /api/setup-token/issue', () => {
       env: fullEnv,
     });
     const { token } = (await res.json()) as { token: string };
-    const decoded = JSON.parse(base64UrlDecode(token.replace('pa_setup_v1_', ''))) as {
-      collab: { mode: string; backendUrl: string };
+    const decoded = JSON.parse(base64UrlDecode(token.replace('pa_setup_v2_', ''))) as {
+      collab: {
+        mode: string;
+        backendUrl: string;
+        invite: { roomId: string; expiresAt: string; signature: string };
+      };
     };
 
     expect(decoded.collab.mode).toBe('internet');
     expect(decoded.collab.backendUrl).toBe('http://localhost');
+    expect(decoded.collab.invite.roomId).toMatch(/^hosted-/);
+    expect(decoded.collab.invite.signature.length).toBeGreaterThan(10);
+    expect(decoded.collab.invite.expiresAt).toBeTruthy();
   });
 
   it('uses custom backendUrl from request body when provided', async () => {
@@ -202,7 +209,7 @@ describe('POST /api/setup-token/issue', () => {
       env: fullEnv,
     });
     const { token } = (await res.json()) as { token: string };
-    const decoded = JSON.parse(base64UrlDecode(token.replace('pa_setup_v1_', ''))) as {
+    const decoded = JSON.parse(base64UrlDecode(token.replace('pa_setup_v2_', ''))) as {
       collab: { mode: string; backendUrl: string };
     };
 

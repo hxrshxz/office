@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test": "vitest run",
+    "test": "vitest run --exclude test/runtime/**/*.test.ts",
+    "test:runtime": "node ./scripts/test-runtime.mjs",
     "lint": "tsc --noEmit",
     "check-types": "tsc --noEmit"
   },
@@ -14,6 +15,7 @@
     "hono": "^4.7.0"
   },
   "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.9.0",
     "@cloudflare/workers-types": "^4.20250327.0",
     "typescript": "~5.8.0",
     "vitest": "^3.1.0",

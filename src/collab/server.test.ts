@@ -548,6 +548,40 @@ async function main(): Promise<void> {
     }
   });
 
+  await run('rejects relay livekit token requests that target a different room', async () => {
+    const server = await startCollabServer({ port: 0 });
+    try {
+      const backendUrl = createBackendUrl(server.port);
+      const created = await postJson<{
+        roomId: string;
+        role: 'host' | 'guest';
+        sessionId?: string;
+      }>(`${backendUrl}/rooms/__new__`);
+      const joined = await postJson<{ roomId: string; role: 'host' | 'guest'; sessionId?: string }>(
+        `${backendUrl}/rooms/${created.roomId}/join`,
+      );
+      assert.ok(joined.sessionId);
+
+      const response = await fetch(`${backendUrl}/rooms/${created.roomId}/livekit-token-request`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-collab-session-id': joined.sessionId ?? '',
+        },
+        body: JSON.stringify({
+          requestId: 'req-mismatch',
+          roomId: 'another-room',
+          callScope: 'room',
+          participantIdentity: 'guest-1',
+        }),
+      });
+
+      assert.equal(response.status, 400);
+    } finally {
+      await server.stop();
+    }
+  });
+
   await run(
     'routes host livekit token responses only to the requesting guest and cleans stale requests',
     async () => {
@@ -675,6 +709,132 @@ async function main(): Promise<void> {
         hostSocket.terminate();
         firstGuestSocket.terminate();
         await Promise.all([waitForClose(hostSocket), waitForClose(firstGuestSocket)]);
+      } finally {
+        await server.stop();
+      }
+    },
+  );
+
+  await run(
+    'rejects guest-authored room mutations and host token responses on the local server',
+    async () => {
+      const server = await startCollabServer({ port: 0 });
+      try {
+        const backendUrl = createBackendUrl(server.port);
+        const created = await postJson<{
+          roomId: string;
+          role: 'host' | 'guest';
+          sessionId?: string;
+        }>(`${backendUrl}/rooms/__new__`);
+        const joined = await postJson<{
+          roomId: string;
+          role: 'host' | 'guest';
+          sessionId?: string;
+        }>(`${backendUrl}/rooms/${created.roomId}/join`);
+        assert.ok(created.sessionId);
+        assert.ok(joined.sessionId);
+
+        const guestSnapshotResponse = await fetch(
+          `${backendUrl}/rooms/${created.roomId}/snapshot`,
+          {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-collab-session-id': joined.sessionId ?? '',
+            },
+            body: JSON.stringify({ agents: [], layout: { version: 1 } }),
+          },
+        );
+        assert.equal(guestSnapshotResponse.status, 403);
+
+        const guestEventResponse = await fetch(`${backendUrl}/rooms/${created.roomId}/event`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-collab-session-id': joined.sessionId ?? '',
+          },
+          body: JSON.stringify({ type: 'agentStatus', id: 1, status: 'waiting' }),
+        });
+        assert.equal(guestEventResponse.status, 403);
+
+        await postJsonWithHeaders(
+          `${backendUrl}/rooms/${created.roomId}/livekit-token-request`,
+          { 'x-collab-session-id': joined.sessionId ?? '' },
+          {
+            requestId: 'req-guest-response',
+            roomId: created.roomId,
+            callScope: 'room',
+            participantIdentity: 'guest-1',
+          },
+        );
+
+        const guestTokenResponse = await fetch(
+          `${backendUrl}/rooms/${created.roomId}/livekit-token-response`,
+          {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-collab-session-id': joined.sessionId ?? '',
+            },
+            body: JSON.stringify({
+              type: 'liveKitTokenResponse',
+              roomId: created.roomId,
+              requestId: 'req-guest-response',
+              ok: false,
+              error: 'nope',
+            }),
+          },
+        );
+        assert.equal(guestTokenResponse.status, 403);
+      } finally {
+        await server.stop();
+      }
+    },
+  );
+
+  await run(
+    'keeps the original host authority when a second create path targets the same room',
+    async () => {
+      const server = await startCollabServer({ port: 0 });
+      try {
+        const backendUrl = createBackendUrl(server.port);
+        const created = await postJson<{
+          roomId: string;
+          role: 'host' | 'guest';
+          sessionId?: string;
+        }>(`${backendUrl}/rooms/room-fixed-host`);
+        assert.equal(created.role, 'host');
+        assert.ok(created.sessionId);
+
+        const duplicateCreate = await fetch(`${backendUrl}/rooms/room-fixed-host`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+        });
+        assert.equal(duplicateCreate.status, 409);
+
+        const joined = await postJson<{
+          roomId: string;
+          role: 'host' | 'guest';
+          sessionId?: string;
+        }>(`${backendUrl}/rooms/room-fixed-host/join`);
+        assert.equal(joined.role, 'guest');
+        assert.ok(joined.sessionId);
+
+        await postJsonWithHeaders(
+          `${backendUrl}/rooms/room-fixed-host/snapshot`,
+          { 'x-collab-session-id': created.sessionId ?? '' },
+          { agents: [], layout: { version: 1 } },
+        );
+
+        const guestPromotedSnapshot = await fetch(`${backendUrl}/rooms/room-fixed-host/snapshot`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-collab-session-id': joined.sessionId ?? '',
+          },
+          body: JSON.stringify({ agents: [{ id: 1 }], layout: { version: 2 } }),
+        });
+        assert.equal(guestPromotedSnapshot.status, 403);
       } finally {
         await server.stop();
       }

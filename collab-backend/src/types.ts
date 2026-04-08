@@ -6,6 +6,9 @@ export interface Env {
   LIVEKIT_SERVER_URL: string;
   ADMIN_SECRET: string;
   ENVIRONMENT: string;
+  MAX_REQUEST_BYTES?: string;
+  RATE_LIMIT_MAX_REQUESTS?: string;
+  RATE_LIMIT_WINDOW_MS?: string;
 }
 
 export interface RoomSession {
@@ -122,4 +125,23 @@ export interface CollabRoomSession {
   roomId: string;
   role: 'host' | 'guest';
   sessionId?: string;
+}
+
+export interface HostedCollabRoomAuth {
+  roomId: string;
+  expiresAt: string;
+  signature: string;
+}
+
+export interface PersistedPendingTokenRequest {
+  sessionId: string;
+  expiresAt: number;
+}
+
+export interface PersistedRoomState {
+  roomId: string;
+  hostSessionId: string | null;
+  httpSessions: RoomSession[];
+  snapshot: CollabRoomSnapshot | null;
+  pendingTokenRequests: Record<string, PersistedPendingTokenRequest>;
 }

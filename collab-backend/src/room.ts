@@ -14,11 +14,14 @@ import type {
   CollabParticipant,
   CollabRoomSnapshot,
   Env,
+  HostedCollabRoomAuth,
   JoinCallOptions,
   LiveKitTokenRequestMessage,
   LiveKitTokenResponseMessage,
   ManagedLiveKitTokenRequest,
   OfficeEvent,
+  PersistedPendingTokenRequest,
+  PersistedRoomState,
   RoomSession,
   SharedPromptEnvelope,
   SignalingEnvelope,
@@ -30,6 +33,34 @@ const HOST_LABEL = 'Host User';
 const GUEST_LABEL = 'Guest User';
 const GLOBAL_CALL_KEY = 'global';
 const ROOM_CALL_KEY_PREFIX = 'room:';
+const PERSISTED_ROOM_STATE_KEY = 'room-state';
+const PENDING_TOKEN_REQUEST_TTL_MS = 5 * 60 * 1000;
+
+function textToUint8Array(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+
+async function verifyInvite(
+  adminSecret: string,
+  backendUrl: string,
+  roomAuth: HostedCollabRoomAuth,
+): Promise<boolean> {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    textToUint8Array(adminSecret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const payload = `${roomAuth.roomId}:${backendUrl}:${roomAuth.expiresAt}`;
+  const signature = await crypto.subtle.sign('HMAC', key, textToUint8Array(payload));
+  let binary = '';
+  for (const byte of new Uint8Array(signature)) {
+    binary += String.fromCharCode(byte);
+  }
+  const expected = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return expected === roomAuth.signature;
+}
 
 interface WebSocketMeta {
   sessionId: string;
@@ -65,10 +96,14 @@ export class RoomDO extends DurableObject<Env> {
   private callParticipants: Map<string, Set<string>> = new Map();
   private pendingTokenRequests: Map<string, string> = new Map();
   private roomId: string = '';
+  private hostSessionId: string | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.restoreWebSockets();
+    void this.ctx.blockConcurrencyWhile(async () => {
+      await this.restorePersistedState();
+    });
   }
 
   private restoreWebSockets(): void {
@@ -83,6 +118,59 @@ export class RoomDO extends DurableObject<Env> {
         });
       }
     }
+  }
+
+  private async restorePersistedState(): Promise<void> {
+    const persisted = await this.ctx.storage.get<PersistedRoomState>(PERSISTED_ROOM_STATE_KEY);
+    if (!persisted) {
+      return;
+    }
+
+    this.roomId = persisted.roomId;
+    this.hostSessionId = persisted.hostSessionId;
+    this.snapshot = persisted.snapshot;
+    this.httpSessions = new Map(
+      persisted.httpSessions.map((session) => [session.sessionId, session]),
+    );
+
+    const now = Date.now();
+    this.pendingTokenRequests = new Map();
+    for (const [requestId, request] of Object.entries(persisted.pendingTokenRequests)) {
+      if (request.expiresAt > now) {
+        this.pendingTokenRequests.set(requestId, request.sessionId);
+      }
+    }
+
+    if (Object.keys(persisted.pendingTokenRequests).length !== this.pendingTokenRequests.size) {
+      await this.persistState();
+    }
+  }
+
+  private serializePendingTokenRequests(now: number): Record<string, PersistedPendingTokenRequest> {
+    const pending: Record<string, PersistedPendingTokenRequest> = {};
+    for (const [requestId, sessionId] of this.pendingTokenRequests) {
+      pending[requestId] = {
+        sessionId,
+        expiresAt: now + PENDING_TOKEN_REQUEST_TTL_MS,
+      };
+    }
+    return pending;
+  }
+
+  private async persistState(): Promise<void> {
+    const now = Date.now();
+    const persisted: PersistedRoomState = {
+      roomId: this.roomId,
+      hostSessionId: this.hostSessionId,
+      httpSessions: Array.from(this.httpSessions.values()),
+      snapshot: this.snapshot,
+      pendingTokenRequests: this.serializePendingTokenRequests(now),
+    };
+    await this.ctx.storage.put(PERSISTED_ROOM_STATE_KEY, persisted);
+  }
+
+  private async clearPersistedState(): Promise<void> {
+    await this.ctx.storage.delete(PERSISTED_ROOM_STATE_KEY);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -173,6 +261,9 @@ export class RoomDO extends DurableObject<Env> {
 
   private async handleCreate(request: Request): Promise<Response> {
     const roomId = request.headers.get('x-room-id') ?? '';
+    if (this.hostSessionId) {
+      return Response.json({ error: 'Room already exists' }, { status: 409 });
+    }
     this.roomId = roomId;
     const sessionId = crypto.randomUUID();
     const session: RoomSession = {
@@ -182,6 +273,8 @@ export class RoomDO extends DurableObject<Env> {
       joinedAt: Date.now(),
     };
     this.httpSessions.set(sessionId, session);
+    this.hostSessionId = sessionId;
+    await this.persistState();
     return Response.json({
       roomId,
       role: 'host',
@@ -191,7 +284,26 @@ export class RoomDO extends DurableObject<Env> {
 
   private async handleJoin(request: Request): Promise<Response> {
     const roomId = request.headers.get('x-room-id') ?? this.roomId;
+    const roomAuth = (await request.json().catch(() => null)) as {
+      roomAuth?: HostedCollabRoomAuth;
+    } | null;
     this.roomId = roomId;
+    if (!this.hostSessionId) {
+      return Response.json({ error: 'Room not found' }, { status: 404 });
+    }
+    if (!roomAuth?.roomAuth || roomAuth.roomAuth.roomId !== roomId) {
+      return Response.json({ error: 'Missing room auth' }, { status: 401 });
+    }
+    if (Date.parse(roomAuth.roomAuth.expiresAt) <= Date.now()) {
+      return Response.json({ error: 'Room auth expired' }, { status: 401 });
+    }
+    const requestUrl = new URL(request.url);
+    const backendUrl =
+      request.headers.get('x-backend-url') ??
+      `${requestUrl.protocol}//${request.headers.get('host') ?? requestUrl.host}`;
+    if (!(await verifyInvite(this.env.ADMIN_SECRET, backendUrl, roomAuth.roomAuth))) {
+      return Response.json({ error: 'Invalid room auth' }, { status: 403 });
+    }
     const sessionId = crypto.randomUUID();
     const session: RoomSession = {
       sessionId,
@@ -200,6 +312,7 @@ export class RoomDO extends DurableObject<Env> {
       joinedAt: Date.now(),
     };
     this.httpSessions.set(sessionId, session);
+    await this.persistState();
 
     if (this.snapshot) {
       this.broadcast({
@@ -222,6 +335,9 @@ export class RoomDO extends DurableObject<Env> {
     if (!session) {
       return Response.json({ error: 'Unknown collaboration session' }, { status: 403 });
     }
+    if (session.sessionId !== this.hostSessionId) {
+      return Response.json({ error: 'Host authority required' }, { status: 403 });
+    }
 
     const snapshot = (await request.json()) as CollabRoomSnapshot;
     if (!snapshot) {
@@ -229,6 +345,7 @@ export class RoomDO extends DurableObject<Env> {
     }
 
     this.snapshot = snapshot;
+    await this.persistState();
     this.broadcast(
       {
         type: 'roomSnapshot',
@@ -246,6 +363,9 @@ export class RoomDO extends DurableObject<Env> {
     const session = this.requireSession(request);
     if (!session) {
       return Response.json({ error: 'Unknown collaboration session' }, { status: 403 });
+    }
+    if (session.sessionId !== this.hostSessionId) {
+      return Response.json({ error: 'Host authority required' }, { status: 403 });
     }
 
     const event = (await request.json()) as OfficeEvent;
@@ -323,6 +443,12 @@ export class RoomDO extends DurableObject<Env> {
     if (!options) {
       return Response.json({ error: 'Missing call join payload' }, { status: 400 });
     }
+    if (options.scope === 'room' && options.roomId !== this.roomId) {
+      return Response.json(
+        { error: 'Call join payload must target the active room' },
+        { status: 400 },
+      );
+    }
 
     const key = getCallKey(options);
     let members = this.callParticipants.get(key);
@@ -345,6 +471,12 @@ export class RoomDO extends DurableObject<Env> {
     if (!options) {
       return Response.json({ error: 'Missing call leave payload' }, { status: 400 });
     }
+    if (options.scope === 'room' && options.roomId !== this.roomId) {
+      return Response.json(
+        { error: 'Call leave payload must target the active room' },
+        { status: 400 },
+      );
+    }
 
     this.callParticipants.get(getCallKey(options))?.delete(session.sessionId);
 
@@ -360,6 +492,12 @@ export class RoomDO extends DurableObject<Env> {
     const signal = (await request.json()) as SignalingEnvelope;
     if (!signal) {
       return Response.json({ error: 'Missing call signal payload' }, { status: 400 });
+    }
+    if (signal.scope === 'room' && signal.roomId !== this.roomId) {
+      return Response.json(
+        { error: 'Call signal payload must target the active room' },
+        { status: 400 },
+      );
     }
 
     const joinedSessionIds = this.callParticipants.get(getCallKey(signal)) ?? new Set<string>();
@@ -428,8 +566,15 @@ export class RoomDO extends DurableObject<Env> {
     if (!tokenRequest) {
       return Response.json({ error: 'Missing LiveKit token request payload' }, { status: 400 });
     }
+    if (tokenRequest.roomId !== this.roomId || tokenRequest.callScope !== 'room') {
+      return Response.json(
+        { error: 'LiveKit token request must target the active room' },
+        { status: 400 },
+      );
+    }
 
     this.pendingTokenRequests.set(tokenRequest.requestId, session.sessionId);
+    await this.persistState();
     const hostSessionIds = this.getHostSessionIds();
     this.broadcast(
       { type: 'liveKitTokenRequest', request: tokenRequest },
@@ -444,6 +589,9 @@ export class RoomDO extends DurableObject<Env> {
     if (!session) {
       return Response.json({ error: 'Unknown collaboration session' }, { status: 403 });
     }
+    if (session.sessionId !== this.hostSessionId) {
+      return Response.json({ error: 'Host authority required' }, { status: 403 });
+    }
 
     const tokenResponse = (await request.json()) as LiveKitTokenResponseMessage;
     if (!tokenResponse) {
@@ -456,6 +604,7 @@ export class RoomDO extends DurableObject<Env> {
     }
 
     this.pendingTokenRequests.delete(tokenResponse.requestId);
+    await this.persistState();
     this.broadcast(
       { type: 'liveKitTokenResponse', response: tokenResponse },
       { onlySessionIds: new Set([targetSessionId]) },
@@ -465,28 +614,8 @@ export class RoomDO extends DurableObject<Env> {
   }
 
   webSocketMessage(_ws: WebSocket, message: string | ArrayBuffer): void {
-    if (typeof message !== 'string') {
-      return;
-    }
-
-    let parsed: { type: string; response?: LiveKitTokenResponseMessage };
-    try {
-      parsed = JSON.parse(message) as { type: string; response?: LiveKitTokenResponseMessage };
-    } catch {
-      return;
-    }
-
-    if (parsed.type === 'livekit-token-response' && parsed.response) {
-      const targetSessionId = this.pendingTokenRequests.get(parsed.response.requestId);
-      if (!targetSessionId) {
-        return;
-      }
-      this.pendingTokenRequests.delete(parsed.response.requestId);
-      this.broadcast(
-        { type: 'liveKitTokenResponse', response: parsed.response },
-        { onlySessionIds: new Set([targetSessionId]) },
-      );
-    }
+    void _ws;
+    void message;
   }
 
   webSocketClose(ws: WebSocket, _code: number, _reason: string, _wasClean: boolean): void {
@@ -495,6 +624,7 @@ export class RoomDO extends DurableObject<Env> {
 
     if (session) {
       this.removeSessionPresence(session.sessionId);
+      void this.persistState();
 
       if (this.getAllSessionIds().size === 0) {
         this.ctx.storage.setAlarm(Date.now() + CLEANUP_ALARM_MS);
@@ -520,6 +650,8 @@ export class RoomDO extends DurableObject<Env> {
       this.callParticipants.clear();
       this.pendingTokenRequests.clear();
       this.httpSessions.clear();
+      this.hostSessionId = null;
+      await this.clearPersistedState();
     }
   }
 

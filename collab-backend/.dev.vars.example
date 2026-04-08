@@ -1,5 +1,20 @@
+# Local `wrangler dev` template for the hosted collaboration backend.
+# Keep signing secrets on the backend only. Hosted setup tokens expose backend URL,
+# signed invite metadata, and optional hosted LiveKit server URL to clients, but
+# never the LiveKit signing secret itself.
+#
+# Required for hosted collab:
+# - JWT_SECRET
+# - ADMIN_SECRET
+# Optional for managed hosted calls:
+# - LIVEKIT_API_KEY
+# - LIVEKIT_API_SECRET
+# - LIVEKIT_SERVER_URL
 JWT_SECRET=dev-secret-change-me
 LIVEKIT_API_KEY=
 LIVEKIT_API_SECRET=
 LIVEKIT_SERVER_URL=
 ADMIN_SECRET=dev-admin-secret
+MAX_REQUEST_BYTES=32768
+RATE_LIMIT_MAX_REQUESTS=30
+RATE_LIMIT_WINDOW_MS=60000
