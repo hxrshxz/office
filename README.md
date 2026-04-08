@@ -90,6 +90,8 @@ Then press **F5** to open the Extension Development Host. Useful local checks:
 - `npm run build`
 - `npm run rc:check` for the release workflow's source-only RC gate, including webview lint/tests as blocking checks
 - `PIXEL_E2E_LIVE_OPENCODE=1 npm run release-check` for the full release path, which adds the live OpenCode smoke on top of `rc:check`
+- `cd collab-backend && npm run test:runtime` to validate the hardened Cloudflare Worker and Durable Object runtime path
+- `npx @vscode/vsce package --out artifacts/pixel-agents.vsix && node scripts/verify-vsix.mjs artifacts/pixel-agents.vsix` to verify the packaged extension contains the browser companion
 - `PIXEL_E2E_LIVE_OPENCODE=1 npm run e2e:live-opencode` to run only the live OpenCode smoke
 
 ## Layout Editor
@@ -123,29 +125,30 @@ Characters are based on the amazing work of [JIK-A-4, Metro City](https://jik-a-
 - **Claude transcript sessions**: `~/.claude/projects/...`
 - **OpenCode sessions**: created through the local OpenCode server and attached into the VS Code terminal flow
 
-## LiveKit Shared Calls
+## Hosted Collaboration
 
-Pixel Agents includes a minimal LiveKit browser companion page for audio and screen share. The practical shared path is room-based: both users run Pixel Agents locally, and both use the same collab room id.
+The hardened hosted flow is backend-issued and room-authenticated:
 
-1. Add the same LiveKit config on both machines in `~/.pixel-agents/config.json`:
+1. Deploy `collab-backend/` to Cloudflare Workers.
+2. Configure Wrangler secrets on the backend for `JWT_SECRET`, `ADMIN_SECRET`, and optional `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, and `LIVEKIT_SERVER_URL` if you want managed hosted calls.
+3. Issue a `setup-token v2` from `POST /api/setup-token/issue` using the backend `ADMIN_SECRET`.
+4. Apply that setup token in Pixel Agents.
 
-```json
-{
-  "livekit": {
-    "apiKey": "API...",
-    "apiSecret": "...",
-    "serverUrl": "wss://your-project.livekit.cloud"
-  }
-}
-```
+`setup-token v2` bootstraps hosted access with the backend URL, a signed invite, and optional hosted LiveKit `serverUrl`. It does **not** distribute LiveKit signing secrets or reusable room-authority secrets to clients.
 
-2. Host creates a collab room in Pixel Agents and shares that room id with the guest.
-3. Guest joins that collab room in Pixel Agents.
-4. Host and guest each click `Call` in the toolbar.
+Hosted room joins require signed invite metadata, and room state mutations stay host-authoritative on both the local and Cloudflare collaboration backends. Guests can join, chat, send shared prompts, and participate in calls, but they cannot publish room snapshots/events or answer token requests as the room host.
 
-After this change, the call join request reuses the current collab room id automatically, so both companion pages join the same LiveKit room. The call button tooltip also shows the room id that will be used, and the browser companion header shows the final room name after launch.
+## Browser Companion Calls
 
-If you are not in a collab room, the extension still falls back to the default standalone room naming path, but the recommended shared flow is to create or join the same Pixel Agents collab room first.
+Pixel Agents includes a small browser companion page for LiveKit audio and screen share.
+
+- The extension opens the browser companion with a short-lived `launchId`.
+- The companion fetches the one-time launch payload from the local `127.0.0.1` call server before connecting.
+- LiveKit tokens are not placed in browser URL query params.
+
+For hosted collaboration, the practical call path is still room-based: host and guest join the same Pixel Agents collab room first, then launch the browser companion from the toolbar.
+
+See [docs/release-checklist.md](docs/release-checklist.md) for the deployment, release, and verification checklist that matches the shipped flow.
 
 ## How It Works
 

@@ -17,6 +17,8 @@ This project is licensed under the [MIT License](LICENSE), so your contributions
 git clone https://github.com/pablodelucca/pixel-agents.git
 cd pixel-agents
 npm install
+npm --prefix call-ui install
+npm --prefix collab-backend install
 cd webview-ui && npm install && cd ..
 npm run build
 ```
@@ -36,9 +38,21 @@ Run these from the repository root unless noted otherwise:
 | `npm run e2e` | Run Playwright VS Code integration tests |
 | `npm run rc:check` | Run source-only release-candidate checks |
 | `PIXEL_E2E_LIVE_OPENCODE=1 npm run release-check` | Run release checks with the real live OpenCode smoke |
+| `cd collab-backend && npm run test:runtime` | Run the Cloudflare Worker runtime verification suite |
+| `npx @vscode/vsce package --out artifacts/pixel-agents.vsix` | Build the release VSIX |
+| `node scripts/verify-vsix.mjs artifacts/pixel-agents.vsix` | Verify the VSIX contains the browser companion artifacts |
 | `cd webview-ui && npm run dev` | Run the standalone mock webview |
 
-`npm run rc:check` is the source-only RC gate and treats extension checks plus webview lint/tests as blocking. Use `PIXEL_E2E_LIVE_OPENCODE=1 npm run release-check` only when you need the real live-gated path, because it adds the OpenCode-backed smoke on top of `rc:check`.
+`npm run rc:check` is the source-only RC gate and treats extension checks plus webview lint/tests as blocking. Use `PIXEL_E2E_LIVE_OPENCODE=1 npm run release-check` for release verification, because it adds the OpenCode-backed smoke on top of `rc:check`. Pair it with `cd collab-backend && npm run test:runtime`, VSIX packaging, and `node scripts/verify-vsix.mjs artifacts/pixel-agents.vsix` before publishing.
+
+## Hosted Collaboration Notes
+
+- `setup-token v2` is the public hosted bootstrap contract.
+- Hosted setup tokens contain backend URL, signed invite metadata, and optional hosted LiveKit `serverUrl` only.
+- Do not document or distribute `LIVEKIT_API_SECRET` to end users. Managed LiveKit secrets stay on the Cloudflare backend.
+- The browser companion launches with a localhost `launchId` handshake, not with a LiveKit token in the browser URL.
+
+See [docs/release-checklist.md](docs/release-checklist.md) for the full deployment and release checklist.
 
 ### Useful VS Code Tasks
 
@@ -208,6 +222,12 @@ Have an idea? [Open a feature request](https://github.com/pablodelucca/pixel-age
 ## Security Issues
 
 Please report security vulnerabilities privately — see [SECURITY.md](SECURITY.md) for details.
+
+For release-oriented collaboration changes, also verify that Cloudflare deployment docs and backend config stay aligned:
+
+- `collab-backend/.dev.vars.example` for local `wrangler dev` secrets
+- `collab-backend/wrangler.toml` for production vars and route placeholders
+- `docs/release-checklist.md` for the publish-time release gate
 
 ## Code of Conduct
 
