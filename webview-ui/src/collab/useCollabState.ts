@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 
+import type { LiveKitSettings } from '../components/settingsModalMessage.js';
 import type {
   CollabMirroredAgent,
   CollabParticipant,
@@ -10,8 +11,10 @@ import type {
 interface UseCollabStateOptions {
   collabState: CollabState;
   localAgents: CollabMirroredAgent[];
+  livekitConfig?: LiveKitSettings;
   onCreateRoom: () => void;
   onJoinRoom: (request: { roomId: string; backendUrl?: string }) => void;
+  onSubmitSetupToken: (token: string) => void;
 }
 
 const ROOM_LINE_PREFIX = 'Room:';
@@ -48,17 +51,36 @@ export function resolveJoinRoomRequest(
 export function useCollabState({
   collabState,
   localAgents,
+  livekitConfig,
   onCreateRoom,
   onJoinRoom,
+  onSubmitSetupToken,
 }: UseCollabStateOptions) {
   const [isOpen, setIsOpen] = useState(false);
   const [joinRoomId, setJoinRoomId] = useState('');
+  const [setupToken, setSetupToken] = useState('');
+  const [setupTokenStatus, setSetupTokenStatus] = useState<
+    'idle' | 'submitting' | 'success' | 'error'
+  >('idle');
 
   useEffect(() => {
     if (collabState.roomId) {
       setIsOpen(true);
     }
   }, [collabState.roomId]);
+
+  useEffect(() => {
+    if (setupTokenStatus !== 'submitting') {
+      return;
+    }
+    setSetupTokenStatus(
+      collabState.config.setupTokenResult === 'error'
+        ? 'error'
+        : livekitConfig?.configured === true && livekitConfig.source === 'setup-token'
+          ? 'success'
+          : 'error',
+    );
+  }, [collabState.config.setupTokenResult, livekitConfig, setupTokenStatus]);
 
   const participants: CollabParticipant[] =
     collabState.participants.length > 0
@@ -99,6 +121,20 @@ export function useCollabState({
     setIsOpen((prev) => !prev);
   }, []);
 
+  const handleSubmitSetupToken = useCallback(() => {
+    const trimmedToken = setupToken.trim();
+    if (!trimmedToken) {
+      return;
+    }
+    setSetupTokenStatus('submitting');
+    onSubmitSetupToken(trimmedToken);
+  }, [onSubmitSetupToken, setupToken]);
+
+  const handleCancelSetupToken = useCallback(() => {
+    setSetupToken('');
+    setSetupTokenStatus('idle');
+  }, []);
+
   return {
     displayedAgents,
     inRoom: collabState.roomId !== null,
@@ -106,15 +142,20 @@ export function useCollabState({
     isHost: collabState.role === 'host',
     isOpen,
     joinRoomId,
+    setupToken,
+    setupTokenStatus,
     participants,
     panelMode,
     callReadiness,
     setJoinRoomId,
+    setSetupToken,
     sharedLayout: collabState.sharedLayout,
     invite: collabState.invite,
     localServerStatus: collabState.localServerStatus,
     toggleOpen,
     handleCreateRoom,
     handleJoinRoom,
+    handleSubmitSetupToken,
+    handleCancelSetupToken,
   };
 }

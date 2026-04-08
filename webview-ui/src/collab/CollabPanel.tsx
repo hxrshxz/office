@@ -23,6 +23,11 @@ interface CollabPanelProps {
   localServerStatus: LocalCollabServerStatus;
   invite: CollabInviteMetadata | null;
   callReadiness: RoomCallReadiness;
+  setupToken?: string;
+  setupTokenStatus?: 'idle' | 'submitting' | 'success' | 'error';
+  onSetupTokenChange?: (value: string) => void;
+  onSubmitSetupToken?: () => void;
+  onCancelSetupToken?: () => void;
   onJoinRoomIdChange: (value: string) => void;
   onCreateRoom: () => void;
   onJoinRoom: () => void;
@@ -54,6 +59,11 @@ export function CollabPanel({
   localServerStatus,
   invite,
   callReadiness,
+  setupToken = '',
+  setupTokenStatus = 'idle',
+  onSetupTokenChange = () => {},
+  onSubmitSetupToken = () => {},
+  onCancelSetupToken = () => {},
   onJoinRoomIdChange,
   onCreateRoom,
   onJoinRoom,
@@ -64,6 +74,66 @@ export function CollabPanel({
   if (!isOpen) {
     return null;
   }
+
+  const setupTokenSection = (
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 6,
+        padding: 8,
+        border: '1px solid var(--pixel-border)',
+      }}
+    >
+      <div style={{ fontSize: '18px', color: 'var(--pixel-text)' }}>Paste Setup Token</div>
+      <textarea
+        value={setupToken}
+        onChange={(event) => onSetupTokenChange(event.target.value)}
+        placeholder="pa_setup_..."
+        style={{
+          minHeight: 56,
+          resize: 'vertical',
+          background: 'var(--pixel-btn-bg)',
+          border: '1px solid var(--pixel-border)',
+          borderRadius: 0,
+          padding: '6px 8px',
+          color: 'var(--pixel-text)',
+          fontSize: '18px',
+          fontFamily: 'FS Pixel Sans, sans-serif',
+        }}
+      />
+      <div style={{ display: 'flex', gap: 6 }}>
+        <button
+          onClick={onSubmitSetupToken}
+          disabled={setupToken.trim().length === 0 || setupTokenStatus === 'submitting'}
+          style={{
+            ...buttonStyle,
+            cursor:
+              setupToken.trim().length > 0 && setupTokenStatus !== 'submitting'
+                ? 'pointer'
+                : 'default',
+            opacity: setupToken.trim().length > 0 && setupTokenStatus !== 'submitting' ? 1 : 0.5,
+          }}
+        >
+          Apply Token
+        </button>
+        <button onClick={onCancelSetupToken} style={buttonStyle}>
+          Clear
+        </button>
+      </div>
+      {setupTokenStatus === 'submitting' ? (
+        <div style={{ fontSize: '16px', color: 'var(--pixel-text-dim)' }}>Applying token...</div>
+      ) : null}
+      {setupTokenStatus === 'success' ? (
+        <div style={{ fontSize: '16px', color: 'var(--pixel-text-dim)' }}>Setup token applied.</div>
+      ) : null}
+      {setupTokenStatus === 'error' ? (
+        <div style={{ fontSize: '16px', color: 'var(--pixel-text-dim)' }}>
+          Setup token could not be applied.
+        </div>
+      ) : null}
+    </div>
+  );
 
   return (
     <div
@@ -123,11 +193,7 @@ export function CollabPanel({
                 ? 'Join via host'
                 : 'Waiting for host'}
           </div>
-          {role === 'host' && callReadiness === 'host-not-configured' ? (
-            <div style={{ fontSize: '16px', color: 'var(--pixel-text-dim)' }}>
-              Configure LiveKit in Settings to enable room calls.
-            </div>
-          ) : null}
+          {role === 'host' && callReadiness === 'host-not-configured' ? setupTokenSection : null}
           <div style={{ fontSize: '16px', color: 'var(--pixel-text-dim)' }}>
             {sharedLayoutSummary ??
               'Shared office sync will appear when the host snapshot arrives.'}
@@ -163,6 +229,7 @@ export function CollabPanel({
               ? 'Starting Collaboration...'
               : 'Start Collaboration'}
           </button>
+          {setupTokenSection}
           <div style={{ fontSize: '16px', color: 'var(--pixel-text-dim)' }}>
             {localServerStatus.status === 'running' && localServerStatus.backendUrl
               ? `Local server ready: ${localServerStatus.backendUrl}`

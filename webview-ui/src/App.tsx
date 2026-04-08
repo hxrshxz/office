@@ -364,6 +364,7 @@ function App() {
   const collabPanel = useCollabState({
     collabState,
     localAgents,
+    livekitConfig,
     onCreateRoom: () => {
       if (collabState.config.mode === 'internet') {
         vscode.postMessage({ type: 'collabCreateRoom' });
@@ -392,6 +393,14 @@ function App() {
         );
       }
       vscode.postMessage({ type: 'collabJoinRoom', roomId });
+    },
+    onSubmitSetupToken: (setupToken: string) => {
+      vscode.postMessage({
+        type: 'saveSettings',
+        settings: {
+          setupToken,
+        },
+      });
     },
   });
   const sharedLayoutSummary = collabPanel.sharedLayout
@@ -626,6 +635,11 @@ function App() {
         callReadiness={collabPanel.callReadiness}
         localServerStatus={collabPanel.localServerStatus}
         invite={collabPanel.invite}
+        setupToken={collabPanel.setupToken}
+        setupTokenStatus={collabPanel.setupTokenStatus}
+        onSetupTokenChange={collabPanel.setSetupToken}
+        onSubmitSetupToken={collabPanel.handleSubmitSetupToken}
+        onCancelSetupToken={collabPanel.handleCancelSetupToken}
         onJoinRoomIdChange={collabPanel.setJoinRoomId}
         onCreateRoom={collabPanel.handleCreateRoom}
         onJoinRoom={collabPanel.handleJoinRoom}

@@ -192,6 +192,70 @@ test('guest flow joins the requested room code', () => {
   });
 });
 
+test('disconnected flow offers setup-token onboarding and submits transient settings', () => {
+  const postedMessages: Array<Record<string, unknown>> = [];
+  let setupToken = '';
+
+  const view = CollabPanel({
+    isOpen: true,
+    inRoom: false,
+    roomId: null,
+    role: null,
+    joinRoomId: '',
+    participants: [],
+    displayedAgents: [],
+    sharedLayoutSummary: null,
+    localServerStatus: { status: 'stopped', backendUrl: null },
+    invite: null,
+    callReadiness: 'host-not-configured',
+    panelMode: 'disconnected',
+    setupToken,
+    setupTokenStatus: 'idle',
+    onSetupTokenChange: (value: string) => {
+      setupToken = value;
+    },
+    onSubmitSetupToken: () => {
+      postedMessages.push({
+        type: 'saveSettings',
+        settings: {
+          collab: { setupToken },
+        },
+      });
+    },
+    onCancelSetupToken: () => {},
+    onJoinRoomIdChange: () => {},
+    onCreateRoom: () => {},
+    onJoinRoom: () => {},
+    onCopyInvite: () => {},
+    onToggleChat: () => {},
+    onToggleCall: () => {},
+  });
+
+  const viewText = collectText(view);
+  assert.match(viewText, /Paste Setup Token/);
+  assert.doesNotMatch(viewText, /Configure LiveKit in Settings/);
+
+  const input = findElement(view, (node) => isValidElement(node) && node.type === 'textarea');
+  assert.ok(isValidElement(input));
+  ((input as ElementWithProps).props.onChange as (event: { target: { value: string } }) => void)({
+    target: { value: 'pa_setup_example' },
+  });
+
+  const applyButton = findElement(
+    view,
+    (node) => isValidElement(node) && node.type === 'button' && collectText(node) === 'Apply Token',
+  );
+  assert.ok(isValidElement(applyButton));
+  ((applyButton as ElementWithProps).props.onClick as () => void)();
+
+  assert.deepEqual(postedMessages[0], {
+    type: 'saveSettings',
+    settings: {
+      collab: { setupToken: 'pa_setup_example' },
+    },
+  });
+});
+
 test('room call readiness labels reflect host and guest readiness states', () => {
   const hostReadyView = CollabPanel({
     isOpen: true,
@@ -229,6 +293,11 @@ test('room call readiness labels reflect host and guest readiness states', () =>
     invite: null,
     callReadiness: 'host-not-configured',
     onJoinRoomIdChange: () => {},
+    setupToken: '',
+    setupTokenStatus: 'idle',
+    onSetupTokenChange: () => {},
+    onSubmitSetupToken: () => {},
+    onCancelSetupToken: () => {},
     onCreateRoom: () => {},
     onJoinRoom: () => {},
     onCopyInvite: () => {},
@@ -236,7 +305,7 @@ test('room call readiness labels reflect host and guest readiness states', () =>
     onToggleChat: () => {},
   });
   assert.match(collectText(hostMissingView), /Host not configured/);
-  assert.match(collectText(hostMissingView), /Configure LiveKit in Settings/);
+  assert.match(collectText(hostMissingView), /Paste Setup Token/);
 
   const guestReadyView = CollabPanel({
     isOpen: true,

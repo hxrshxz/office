@@ -401,7 +401,7 @@ export function applySettingsLoadedState(
       msg.speechBridge?.configured === true &&
       msg.speechBridge?.enabled === true &&
       msg.speechBridge?.status !== 'error',
-    livekitConfig: msg.livekit ?? state.livekitConfig,
+    livekitConfig: msg.livekit,
     collabConfig: msg.collab ?? state.collabConfig,
     roomsAvailable: msg.capabilities?.collab?.rooms === true,
   };

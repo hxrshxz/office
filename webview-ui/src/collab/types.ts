@@ -26,6 +26,7 @@ export interface CollabInviteMetadata {
 export interface CollabConfig {
   mode?: 'local' | 'internet';
   backendUrl?: string;
+  setupTokenResult?: 'success' | 'error';
 }
 
 export interface CollabParticipant {

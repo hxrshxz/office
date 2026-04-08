@@ -126,17 +126,48 @@ test('settingsLoaded stores livekit config for modal props', () => {
     {
       type: 'settingsLoaded',
       livekit: {
-        apiKey: 'API123',
-        apiSecret: 'secret-123',
+        configured: true,
+        source: 'setup-token',
         serverUrl: 'wss://livekit.example.test',
       },
     },
   );
 
   assert.deepEqual(next.livekitConfig, {
-    apiKey: 'API123',
-    apiSecret: 'secret-123',
+    configured: true,
+    source: 'setup-token',
     serverUrl: 'wss://livekit.example.test',
+  });
+});
+
+test('settingsLoaded clears stale livekit config when bootstrap reports unconfigured state', () => {
+  const next = applySettingsLoadedState(
+    {
+      externalAssetDirectories: [],
+      lastSeenVersion: '',
+      extensionVersion: '',
+      watchAllSessions: false,
+      alwaysShowLabels: false,
+      subagentDisplay: 'info',
+      voicePromptAvailable: false,
+      livekitConfig: {
+        configured: true,
+        source: 'setup-token',
+        serverUrl: 'wss://livekit.example.test',
+      },
+      collabConfig: { mode: 'local' },
+      roomsAvailable: false,
+    },
+    {
+      type: 'settingsLoaded',
+      livekit: {
+        configured: false,
+      },
+    },
+  );
+
+  assert.deepEqual(next.livekitConfig, {
+    configured: false,
   });
 });
 
