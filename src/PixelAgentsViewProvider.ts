@@ -30,6 +30,7 @@ import {
 import type { CallScope, CallState } from './call/types.js';
 import type { SendChatMessage } from './chat/types.js';
 import {
+  type CollabRoomJoinRequest,
   type CollabRoomSession,
   type CollabRoomSnapshot,
   createRoomClient,
@@ -63,10 +64,19 @@ import {
 } from './fileWatcher.js';
 import type { LayoutWatcher } from './layoutPersistence.js';
 import { readLayoutFromFile, watchLayoutFile, writeLayoutToFile } from './layoutPersistence.js';
-import { startCallServer, stopCallServer } from './livekit/callServer.js';
+import {
+  createLaunchSession,
+  disposeLaunchSession,
+  startCallServer,
+  stopCallServer,
+} from './livekit/callServer.js';
 import { parseSetupToken } from './livekit/setupToken.js';
 import { generateToken, getLiveKitConfig } from './livekit/tokenService.js';
-import type { CallServerInfo, LiveKitTokenResponse } from './livekit/types.js';
+import type {
+  CallServerInfo,
+  LiveKitLaunchStatusUpdate,
+  LiveKitTokenResponse,
+} from './livekit/types.js';
 import type { OpenCodeOfficeEvent } from './openCodeActivitySource.js';
 import { OpenCodeActivitySource } from './openCodeActivitySource.js';
 import { deliverPromptToAgent } from './promptDelivery.js';
@@ -289,7 +299,10 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
 
   private buildSanitizedLiveKitSettings(): SettingsLoadedMessage['livekit'] {
     const config = readConfig().livekit;
-    if (!config?.apiKey || !config?.apiSecret || !config?.serverUrl) {
+    if (!config?.serverUrl) {
+      return { configured: false };
+    }
+    if (config.source !== 'setup-token' && (!config.apiKey || !config.apiSecret)) {
       return { configured: false };
     }
     return {
@@ -428,8 +441,9 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     await this.publishRoomCallReadiness();
   }
 
-  private async joinCollabRoom(roomId: string): Promise<void> {
-    this.collabRoomSession = await this.roomClient.joinRoom(roomId);
+  private async joinCollabRoom(request: string | CollabRoomJoinRequest): Promise<void> {
+    const roomId = typeof request === 'string' ? request : request.roomId;
+    this.collabRoomSession = await this.roomClient.joinRoom(request);
     this.subscribeToRoomChat();
     this.subscribeToRoomState();
     this.postCollabRoomState();
@@ -1208,14 +1222,18 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
         try {
           if (setupToken) {
             const resolvedConfig = parseSetupToken(setupToken);
-            this.liveKitConfigSource = 'setup-token';
+            this.liveKitConfigSource = resolvedConfig.livekit ? 'setup-token' : null;
             writeConfig({
               ...config,
               ...(resolvedConfig.collab ? { collab: resolvedConfig.collab } : {}),
-              livekit: {
-                ...resolvedConfig.livekit,
-                source: 'setup-token',
-              },
+              ...(resolvedConfig.livekit
+                ? {
+                    livekit: {
+                      ...resolvedConfig.livekit,
+                      source: 'setup-token',
+                    },
+                  }
+                : {}),
             });
             setupTokenResult = 'success';
           } else {
@@ -1542,7 +1560,16 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
       } else if (message.type === 'collabCreateRoom') {
         await this.createCollabRoom();
       } else if (message.type === 'collabJoinRoom') {
-        await this.joinCollabRoom(message.roomId as string);
+        const roomAuth =
+          (message.roomAuth as CollabRoomJoinRequest['roomAuth'] | undefined) ?? undefined;
+        await this.joinCollabRoom(
+          roomAuth
+            ? {
+                roomId: message.roomId as string,
+                roomAuth,
+              }
+            : (message.roomId as string),
+        );
       } else if (message.type === 'callJoin') {
         await this.joinCall(message.scope === 'room' ? 'room' : 'global');
       } else if (message.type === 'callLeave') {
@@ -1828,14 +1855,19 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
       }
 
       // 3. Open the companion page in the default browser with token params
-      const params = new URLSearchParams({
-        token: tokenResponse.token,
-        serverUrl: tokenResponse.serverUrl,
-        roomName: tokenResponse.roomName,
-      });
+      const launchId = createLaunchSession(
+        {
+          token: tokenResponse.token,
+          serverUrl: tokenResponse.serverUrl,
+          roomName: tokenResponse.roomName,
+        },
+        (update) => this.postLiveKitLaunchStatus(update, tokenResponse, serverInfo),
+      );
+      const params = new URLSearchParams({ launchId });
       const callUrl = `${serverInfo.url}?${params.toString()}`;
       const didOpenBrowser = await vscode.env.openExternal(vscode.Uri.parse(callUrl));
       if (!didOpenBrowser) {
+        disposeLaunchSession(launchId);
         this.webview?.postMessage({
           type: 'liveKitCallStatus',
           status: 'error',
@@ -1847,7 +1879,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
       // 4. Report success to the webview
       this.webview?.postMessage({
         type: 'liveKitCallStatus',
-        status: 'joined',
+        status: 'waiting-for-launch',
         url: callUrl,
         roomName: tokenResponse.roomName,
         serverUrl: tokenResponse.serverUrl,
@@ -1861,6 +1893,24 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
         error: detail,
       });
     }
+  }
+
+  private postLiveKitLaunchStatus(
+    update: LiveKitLaunchStatusUpdate,
+    tokenResponse: LiveKitTokenResponse,
+    serverInfo: CallServerInfo,
+  ): void {
+    if (update.status === 'connected' || update.status === 'launch-error') {
+      disposeLaunchSession(update.launchId);
+    }
+    this.webview?.postMessage({
+      type: 'liveKitCallStatus',
+      status: update.status === 'connected' ? 'joined' : update.status,
+      roomName: tokenResponse.roomName,
+      serverUrl: tokenResponse.serverUrl,
+      port: serverInfo.port,
+      ...(typeof update.error === 'string' ? { error: update.error } : {}),
+    });
   }
 
   private async handleLeaveLiveKitCall(): Promise<void> {

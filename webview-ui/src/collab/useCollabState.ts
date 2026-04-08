@@ -13,16 +13,32 @@ interface UseCollabStateOptions {
   localAgents: CollabMirroredAgent[];
   livekitConfig?: LiveKitSettings;
   onCreateRoom: () => void;
-  onJoinRoom: (request: { roomId: string; backendUrl?: string }) => void;
+  onJoinRoom: (request: {
+    roomId: string;
+    backendUrl?: string;
+    roomAuth?: {
+      roomId: string;
+      expiresAt: string;
+      signature: string;
+    };
+  }) => void;
   onSubmitSetupToken: (token: string) => void;
 }
 
 const ROOM_LINE_PREFIX = 'Room:';
 const BACKEND_LINE_PREFIX = 'Backend:';
+const EXPIRES_LINE_PREFIX = 'Expires:';
+const SIGNATURE_LINE_PREFIX = 'Signature:';
 
-export function resolveJoinRoomRequest(
-  input: string,
-): { roomId: string; backendUrl?: string } | null {
+export function resolveJoinRoomRequest(input: string): {
+  roomId: string;
+  backendUrl?: string;
+  roomAuth?: {
+    roomId: string;
+    expiresAt: string;
+    signature: string;
+  };
+} | null {
   const trimmedInput = input.trim();
   if (!trimmedInput) {
     return null;
@@ -31,6 +47,8 @@ export function resolveJoinRoomRequest(
   const inviteLines = trimmedInput.split(/\r?\n/).map((line) => line.trim());
   const roomLine = inviteLines.find((line) => line.startsWith(ROOM_LINE_PREFIX));
   const backendLine = inviteLines.find((line) => line.startsWith(BACKEND_LINE_PREFIX));
+  const expiresLine = inviteLines.find((line) => line.startsWith(EXPIRES_LINE_PREFIX));
+  const signatureLine = inviteLines.find((line) => line.startsWith(SIGNATURE_LINE_PREFIX));
 
   if (!roomLine) {
     return trimmedInput.includes('\n') ? null : { roomId: trimmedInput };
@@ -42,9 +60,24 @@ export function resolveJoinRoomRequest(
   }
 
   const backendUrl = backendLine?.slice(BACKEND_LINE_PREFIX.length).trim();
+  const expiresAt = expiresLine?.slice(EXPIRES_LINE_PREFIX.length).trim();
+  const signature = signatureLine?.slice(SIGNATURE_LINE_PREFIX.length).trim();
+  const hasHostedAuthFields = expiresLine !== undefined || signatureLine !== undefined;
+  if (hasHostedAuthFields && (!expiresAt || !signature)) {
+    return null;
+  }
   return {
     roomId,
     ...(backendUrl ? { backendUrl } : {}),
+    ...(expiresAt && signature
+      ? {
+          roomAuth: {
+            roomId,
+            expiresAt,
+            signature,
+          },
+        }
+      : {}),
   };
 }
 
@@ -76,7 +109,8 @@ export function useCollabState({
     setSetupTokenStatus(
       collabState.config.setupTokenResult === 'error'
         ? 'error'
-        : livekitConfig?.configured === true && livekitConfig.source === 'setup-token'
+        : collabState.config.setupTokenResult === 'success' ||
+            (livekitConfig?.configured === true && livekitConfig.source === 'setup-token')
           ? 'success'
           : 'error',
     );

@@ -5,6 +5,7 @@ import { isValidElement } from 'react';
 import type { ReactNode } from 'react';
 
 import { CollabPanel } from '../src/collab/CollabPanel.tsx';
+import { resolveJoinRoomRequest } from '../src/collab/useCollabState.ts';
 
 type ElementWithProps = { props: Record<string, unknown> };
 
@@ -189,6 +190,98 @@ test('guest flow joins the requested room code', () => {
   assert.deepEqual(postedMessages[postedMessages.length - 1], {
     type: 'collabJoinRoom',
     roomId: 'team-sync-demo',
+  });
+});
+
+test('guest flow preserves hosted room auth when joining from invite text', () => {
+  let joinRoomId = '';
+  const postedMessages: Array<Record<string, unknown>> = [];
+
+  const hostedInvite = [
+    'Room: team-sync-demo',
+    'Backend: https://collab.example.test',
+    'Expires: 2026-04-08T12:00:00.000Z',
+    'Signature: sig',
+  ].join('\n');
+
+  const firstView = CollabPanel({
+    isOpen: true,
+    inRoom: false,
+    roomId: null,
+    role: null,
+    joinRoomId,
+    participants: [],
+    displayedAgents: [],
+    sharedLayoutSummary: null,
+    localServerStatus: { status: 'stopped', backendUrl: null },
+    invite: null,
+    callReadiness: 'unknown',
+    panelMode: 'join-ready',
+    onJoinRoomIdChange: (value: string) => {
+      joinRoomId = value;
+    },
+    onCreateRoom: () => {},
+    onJoinRoom: () => {
+      const request = resolveJoinRoomRequest(joinRoomId);
+      if (request) {
+        postedMessages.push({ type: 'collabJoinRoom', ...request });
+      }
+    },
+    onCopyInvite: () => {},
+    onToggleChat: () => {},
+    onToggleCall: () => {},
+  });
+
+  const input = findElement(firstView, (node) => isValidElement(node) && node.type === 'input');
+  assert.ok(isValidElement(input));
+  ((input as ElementWithProps).props.onChange as (event: { target: { value: string } }) => void)({
+    target: { value: hostedInvite },
+  });
+
+  const secondView = CollabPanel({
+    isOpen: true,
+    inRoom: false,
+    roomId: null,
+    role: null,
+    joinRoomId,
+    participants: [],
+    displayedAgents: [],
+    sharedLayoutSummary: null,
+    localServerStatus: { status: 'stopped', backendUrl: null },
+    invite: null,
+    callReadiness: 'unknown',
+    panelMode: 'join-ready',
+    onJoinRoomIdChange: (value: string) => {
+      joinRoomId = value;
+    },
+    onCreateRoom: () => {},
+    onJoinRoom: () => {
+      const request = resolveJoinRoomRequest(joinRoomId);
+      if (request) {
+        postedMessages.push({ type: 'collabJoinRoom', ...request });
+      }
+    },
+    onCopyInvite: () => {},
+    onToggleChat: () => {},
+    onToggleCall: () => {},
+  });
+
+  const joinButton = findElement(
+    secondView,
+    (node) => isValidElement(node) && node.type === 'button' && collectText(node) === 'Join Room',
+  );
+  assert.ok(isValidElement(joinButton));
+  ((joinButton as ElementWithProps).props.onClick as () => void)();
+
+  assert.deepEqual(postedMessages[postedMessages.length - 1], {
+    type: 'collabJoinRoom',
+    roomId: 'team-sync-demo',
+    backendUrl: 'https://collab.example.test',
+    roomAuth: {
+      roomId: 'team-sync-demo',
+      expiresAt: '2026-04-08T12:00:00.000Z',
+      signature: 'sig',
+    },
   });
 });
 

@@ -28,6 +28,17 @@ export interface CollabRoomSession {
   sessionId?: string;
 }
 
+export interface HostedCollabRoomAuth {
+  roomId: string;
+  expiresAt: string;
+  signature: string;
+}
+
+export interface CollabRoomJoinRequest {
+  roomId: string;
+  roomAuth?: HostedCollabRoomAuth;
+}
+
 export interface CollabParticipant {
   id: string;
   label: string;
@@ -165,7 +176,7 @@ export interface CreateRoomClientOptions {
 
 export interface RoomClient {
   createRoom(options?: CreateRoomOptions): Promise<CollabRoomSession>;
-  joinRoom(roomId: string): Promise<CollabRoomSession>;
+  joinRoom(request: string | CollabRoomJoinRequest): Promise<CollabRoomSession>;
   getTransportInfo(): CollaborationTransportInfo;
   publishSnapshot(snapshot: CollabRoomSnapshot): Promise<void>;
   publishEvent(event: OfficeEvent): Promise<void>;

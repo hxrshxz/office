@@ -5,6 +5,7 @@ import type {
   CollaborationWebSocket,
   CollaborationWebSocketFactory,
   CollabRoomEventMessage,
+  CollabRoomJoinRequest,
   CollabRoomSession,
   CollabRoomSnapshotMessage,
 } from './types.js';
@@ -338,6 +339,65 @@ async function main(): Promise<void> {
       },
     );
 
+    await run('backend transport keeps guest room-state writes host-only', async () => {
+      const { fetch } = createFetchStub(async (call) => {
+        if (call.url.endsWith('/join')) {
+          return createResponse({
+            json: {
+              roomId: 'backend-room',
+              role: 'guest' satisfies CollabRoomSession['role'],
+              sessionId: 'guest-session',
+            },
+          });
+        }
+        if (call.url.endsWith('/snapshot') || call.url.endsWith('/event')) {
+          return createResponse({
+            ok: false,
+            status: 403,
+            json: { error: 'Host authority required' },
+          });
+        }
+        if (
+          call.url.endsWith('/shared-prompt') ||
+          call.url.endsWith('/chat') ||
+          call.url.endsWith('/call/join') ||
+          call.url.endsWith('/call/signal')
+        ) {
+          return createResponse({ json: {} });
+        }
+        throw new Error(`Unexpected fetch call: ${call.url}`);
+      });
+
+      const client = createRoomClient({
+        backendUrl: 'ws://collab.test',
+        fetch,
+        webSocketFactory: () => new MockWebSocket(),
+      });
+      await client.joinRoom('backend-room');
+
+      await assert.rejects(
+        () => client.publishSnapshot({ agents: [], layout: { version: 1 } }),
+        /403/,
+      );
+      await assert.rejects(
+        () => client.publishEvent({ type: 'agentStatus', id: 1, status: 'waiting' }),
+        /403/,
+      );
+
+      await assert.doesNotReject(() => client.sendSharedPrompt(7, 'remote prompt', 'remote-user'));
+      await assert.doesNotReject(() => client.sendChatMessage('room', 'hello room'));
+      await assert.doesNotReject(() => client.joinCall({ scope: 'room', roomId: 'backend-room' }));
+      await assert.doesNotReject(() =>
+        client.sendCallSignal({
+          scope: 'room',
+          roomId: 'backend-room',
+          payload: { type: 'offer', sdp: 'fake-offer' },
+        }),
+      );
+
+      client.dispose();
+    });
+
     await run('in-process guest receives host snapshot updates and room events', async () => {
       delete process.env.PIXEL_AGENTS_COLLAB_URL;
 
@@ -379,6 +439,67 @@ async function main(): Promise<void> {
       guestClient.dispose();
       hostClient.dispose();
     });
+
+    await run(
+      'in-process guest cannot publish host-only room state or answer token requests',
+      async () => {
+        delete process.env.PIXEL_AGENTS_COLLAB_URL;
+
+        const hostClient = createRoomClient({ fetch: undefined, webSocketFactory: null });
+        await hostClient.createRoom();
+        hostClient.registerHostPromptHandler(async () => {});
+        hostClient.registerLiveKitTokenRequestHandler(async (request) => ({
+          type: 'liveKitTokenResponse',
+          roomId: request.roomId,
+          requestId: request.requestId,
+          ok: true,
+          token: 'host-token',
+          serverUrl: 'wss://livekit.test',
+          roomName: request.roomId,
+          expiresAt: '2026-04-08T12:00:00.000Z',
+          issuedBy: { kind: 'host-extension' },
+        }));
+
+        const guestClient = createRoomClient({ fetch: undefined, webSocketFactory: null });
+        await guestClient.joinRoom('room-host');
+
+        await assert.rejects(
+          () => guestClient.publishSnapshot({ agents: [], layout: { version: 1 } }),
+          /host/i,
+        );
+        await assert.rejects(
+          () => guestClient.publishEvent({ type: 'agentStatus', id: 1, status: 'waiting' }),
+          /host/i,
+        );
+        await assert.rejects(
+          () =>
+            guestClient.sendLiveKitTokenResponse({
+              type: 'liveKitTokenResponse',
+              roomId: 'room-host',
+              requestId: 'guest-response',
+              ok: false,
+              error: 'forbidden',
+            }),
+          /host/i,
+        );
+
+        await assert.doesNotReject(() => guestClient.sendSharedPrompt(7, 'remote prompt', 'typed'));
+        await assert.doesNotReject(() => guestClient.sendChatMessage('room', 'hello room'));
+        await assert.doesNotReject(() =>
+          guestClient.joinCall({ scope: 'room', roomId: 'room-host' }),
+        );
+        await assert.doesNotReject(() =>
+          guestClient.sendCallSignal({
+            scope: 'room',
+            roomId: 'room-host',
+            payload: { type: 'offer', sdp: 'fake-offer' },
+          }),
+        );
+
+        guestClient.dispose();
+        hostClient.dispose();
+      },
+    );
 
     await run('delivers backend shared prompts to the host prompt handler', async () => {
       const { fetch } = createFetchStub(async (call) => {
@@ -497,6 +618,53 @@ async function main(): Promise<void> {
 
       client.dispose();
     });
+
+    await run(
+      'hosted backend join sends signed invite metadata and does not use open room semantics',
+      async () => {
+        const { fetch, calls } = createFetchStub(async (call) => {
+          if (call.url.endsWith('/join')) {
+            return createResponse({
+              json: {
+                roomId: 'backend-room',
+                role: 'guest' satisfies CollabRoomSession['role'],
+                sessionId: 'guest-session',
+              },
+            });
+          }
+          return createResponse({ json: {} });
+        });
+
+        const client = createRoomClient({
+          backendUrl: 'ws://collab.test',
+          fetch,
+          webSocketFactory: () => new MockWebSocket(),
+        });
+
+        const joinRequest: CollabRoomJoinRequest = {
+          roomId: 'backend-room',
+          roomAuth: {
+            roomId: 'backend-room',
+            expiresAt: '2026-04-08T12:00:00.000Z',
+            signature: 'signed-invite',
+          },
+        };
+
+        await client.joinRoom(joinRequest);
+
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0]?.url, 'ws://collab.test/rooms/backend-room/join');
+        assert.deepEqual(JSON.parse(calls[0]?.body ?? '{}'), {
+          roomAuth: {
+            roomId: 'backend-room',
+            expiresAt: '2026-04-08T12:00:00.000Z',
+            signature: 'signed-invite',
+          },
+        });
+
+        client.dispose();
+      },
+    );
 
     await run('late subscriber gets cached backend room snapshot replay', async () => {
       const { fetch } = createFetchStub(async (call) => {

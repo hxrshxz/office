@@ -29,6 +29,18 @@ export interface CollabConfig {
   setupTokenResult?: 'success' | 'error';
 }
 
+export interface HostedCollabRoomAuth {
+  roomId: string;
+  expiresAt: string;
+  signature: string;
+}
+
+export interface CollabRoomJoinRequest {
+  roomId: string;
+  backendUrl?: string;
+  roomAuth?: HostedCollabRoomAuth;
+}
+
 export interface CollabParticipant {
   id: string;
   label: string;

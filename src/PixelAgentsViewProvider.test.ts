@@ -59,22 +59,43 @@ type ModuleWithLoad = typeof Module & {
 };
 
 function createSetupToken(payload: {
-  collab?: { mode?: 'local' | 'internet'; backendUrl?: string };
-  livekit: { apiKey: string; apiSecret: string; serverUrl: string };
+  collab?: {
+    mode?: 'local' | 'internet';
+    backendUrl?: string;
+    invite?: { roomId: string; expiresAt: string; signature: string };
+  };
+  livekit?: { serverUrl: string; source: 'hosted' } | null;
 }): string {
-  return `pa_setup_v1_${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')}`;
+  return `pa_setup_v2_${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')}`;
 }
 
 const validSetupToken = createSetupToken({
   collab: {
     mode: 'internet',
     backendUrl: 'https://collab.example.test',
+    invite: {
+      roomId: 'room-1234',
+      expiresAt: '2026-04-08T12:00:00.000Z',
+      signature: 'sig',
+    },
   },
   livekit: {
-    apiKey: 'lk-api',
-    apiSecret: 'lk-secret',
     serverUrl: 'wss://livekit.example.test',
+    source: 'hosted',
   },
+});
+
+const validSetupTokenWithoutLiveKit = createSetupToken({
+  collab: {
+    mode: 'internet',
+    backendUrl: 'https://collab.example.test',
+    invite: {
+      roomId: 'room-5678',
+      expiresAt: '2026-04-08T13:00:00.000Z',
+      signature: 'sig-2',
+    },
+  },
+  livekit: null,
 });
 
 function createMemento(): MementoStub {
@@ -263,6 +284,7 @@ async function main(): Promise<void> {
   }> = [];
   let liveKitServerStartCalls = 0;
   let liveKitServerStopCalls = 0;
+  let nextLaunchSessionId = 1;
   let collabServerStartCalls = 0;
   let collabServerStopCalls = 0;
   let useRealCollabServer = false;
@@ -677,6 +699,8 @@ async function main(): Promise<void> {
             url: 'http://127.0.0.1:4545',
           };
         },
+        createLaunchSession: () => `launch-${nextLaunchSessionId++}`,
+        disposeLaunchSession: () => {},
         stopCallServer: async () => {
           liveKitServerStopCalls += 1;
         },
@@ -1512,10 +1536,13 @@ async function main(): Promise<void> {
       assert.deepEqual(persistedConfig.collab, {
         mode: 'internet',
         backendUrl: 'https://collab.example.test',
+        invite: {
+          roomId: 'room-1234',
+          expiresAt: '2026-04-08T12:00:00.000Z',
+          signature: 'sig',
+        },
       });
       assert.deepEqual(persistedConfig.livekit, {
-        apiKey: 'lk-api',
-        apiSecret: 'lk-secret',
         serverUrl: 'wss://livekit.example.test',
         source: 'setup-token',
       });
@@ -1525,6 +1552,57 @@ async function main(): Promise<void> {
         source: 'setup-token',
         serverUrl: 'wss://livekit.example.test',
       });
+
+      provider.dispose();
+    });
+
+    await run('redeems a setup token without hosted livekit metadata', async () => {
+      persistedConfig = {
+        externalAssetDirectories: [],
+        collab: undefined,
+        livekit: undefined,
+        speech: undefined,
+      };
+
+      const { webview, emit } = createWebview();
+      const provider = new PixelAgentsViewProvider({
+        extensionUri: { fsPath: tempExtensionDir },
+        extension: { packageJSON: { version: '1.0.0' } },
+        globalState: createMemento(),
+        workspaceState: createMemento(),
+      } as ExtensionContextStub as unknown as ConstructorParameters<
+        typeof PixelAgentsViewProvider
+      >[0]);
+
+      provider.resolveWebviewView({ webview } as any);
+
+      await emit({
+        type: 'saveSettings',
+        settings: {
+          setupToken: validSetupTokenWithoutLiveKit,
+        },
+      });
+
+      const settingsLoaded = webview.postedMessages.find(
+        (message) => message.type === 'settingsLoaded',
+      );
+
+      assert.deepEqual(persistedConfig.collab, {
+        mode: 'internet',
+        backendUrl: 'https://collab.example.test',
+        invite: {
+          roomId: 'room-5678',
+          expiresAt: '2026-04-08T13:00:00.000Z',
+          signature: 'sig-2',
+        },
+      });
+      assert.equal(persistedConfig.livekit, undefined);
+      assert.equal(
+        (settingsLoaded as { collab?: { setupTokenResult?: string } } | undefined)?.collab
+          ?.setupTokenResult,
+        'success',
+      );
+      assert.deepEqual(settingsLoaded?.livekit, { configured: false });
 
       provider.dispose();
     });
@@ -1593,7 +1671,10 @@ async function main(): Promise<void> {
             ?.setupTokenResult,
           'error',
         );
-        assert.match(errorMessages[errorMessages.length - 1] ?? '', /invalid setup token/i);
+        assert.match(
+          errorMessages[errorMessages.length - 1] ?? '',
+          /(unsupported setup token version|invalid setup token)/i,
+        );
 
         provider.dispose();
       },
@@ -1655,8 +1736,6 @@ async function main(): Promise<void> {
           backendUrl: 'http://127.0.0.1:8787',
         });
         assert.deepEqual(persistedConfig.livekit, {
-          apiKey: 'lk-api',
-          apiSecret: 'lk-secret',
           serverUrl: 'wss://livekit.example.test',
           source: 'setup-token',
         });
@@ -2123,6 +2202,7 @@ async function main(): Promise<void> {
         managedTokenRequests = [];
         liveKitServerStartCalls = 0;
         liveKitServerStopCalls = 0;
+        nextLaunchSessionId = 1;
         openedExternalPaths.length = 0;
         openExternalResult = true;
 
@@ -2146,17 +2226,16 @@ async function main(): Promise<void> {
         assert.equal(typeof liveKitJoinRequests[0]?.participantIdentity, 'string');
         assert.ok((liveKitJoinRequests[0]?.participantIdentity ?? '').length > 0);
         assert.equal(liveKitServerStartCalls, 1);
-        assert.deepEqual(openedExternalPaths, [
-          `http://127.0.0.1:4545?token=livekit-token&serverUrl=${encodeURIComponent('wss://livekit.test')}&roomName=${encodeURIComponent(liveKitJoinRequests[0]!.roomName)}`,
-        ]);
+        assert.equal(openedExternalPaths.length, 1);
+        assert.doesNotMatch(openedExternalPaths[0] ?? '', /token=/);
+        assert.match(openedExternalPaths[0] ?? '', /launchId=/);
         assert.ok(
           webview.postedMessages.some(
             (message) =>
               message.type === 'liveKitCallStatus' &&
-              message.status === 'joined' &&
+              message.status === 'waiting-for-launch' &&
               message.roomName === liveKitJoinRequests[0]?.roomName &&
-              message.url ===
-                `http://127.0.0.1:4545?token=livekit-token&serverUrl=${encodeURIComponent('wss://livekit.test')}&roomName=${encodeURIComponent(liveKitJoinRequests[0]!.roomName)}`,
+              message.url === openedExternalPaths[0],
           ),
         );
 
@@ -2179,6 +2258,7 @@ async function main(): Promise<void> {
       managedTokenRequests = [];
       liveKitServerStartCalls = 0;
       liveKitServerStopCalls = 0;
+      nextLaunchSessionId = 1;
       openedExternalPaths.length = 0;
       openExternalResult = false;
 
@@ -2198,9 +2278,9 @@ async function main(): Promise<void> {
 
       assert.equal(liveKitJoinRequests.length, 1);
       assert.equal(liveKitServerStartCalls, 1);
-      assert.deepEqual(openedExternalPaths, [
-        `http://127.0.0.1:4545?token=livekit-token&serverUrl=${encodeURIComponent('wss://livekit.test')}&roomName=${encodeURIComponent(liveKitJoinRequests[0]!.roomName)}`,
-      ]);
+      assert.equal(openedExternalPaths.length, 1);
+      assert.doesNotMatch(openedExternalPaths[0] ?? '', /token=/);
+      assert.match(openedExternalPaths[0] ?? '', /launchId=/);
       assert.ok(
         webview.postedMessages.some(
           (message) =>
@@ -2225,6 +2305,7 @@ async function main(): Promise<void> {
       relayedTokenRequests = [];
       managedTokenRequests = [];
       liveKitServerStartCalls = 0;
+      nextLaunchSessionId = 1;
       openedExternalPaths.length = 0;
       openExternalResult = true;
 
@@ -2251,14 +2332,14 @@ async function main(): Promise<void> {
       assert.equal(managedTokenRequests[0]?.roomId, 'room-host');
       assert.equal(managedTokenRequests[0]?.callScope, 'room');
       assert.equal(liveKitJoinRequests.length, 0);
-      assert.deepEqual(openedExternalPaths, [
-        `http://127.0.0.1:4545?token=host-managed-token&serverUrl=${encodeURIComponent('wss://livekit.test')}&roomName=${encodeURIComponent('room-host')}`,
-      ]);
+      assert.equal(openedExternalPaths.length, 1);
+      assert.doesNotMatch(openedExternalPaths[0] ?? '', /token=/);
+      assert.match(openedExternalPaths[0] ?? '', /launchId=/);
       assert.ok(
         webview.postedMessages.some(
           (message) =>
             message.type === 'liveKitCallStatus' &&
-            message.status === 'joined' &&
+            message.status === 'waiting-for-launch' &&
             message.roomName === 'room-host',
         ),
       );
@@ -2274,6 +2355,7 @@ async function main(): Promise<void> {
         relayedTokenRequests = [];
         managedTokenRequests = [];
         liveKitServerStartCalls = 0;
+        nextLaunchSessionId = 1;
         openedExternalPaths.length = 0;
         openExternalResult = true;
 
@@ -2322,7 +2404,8 @@ async function main(): Promise<void> {
           },
         ]);
         assert.deepEqual(liveKitJoinRequests, []);
-        assert.ok(openedExternalPaths[0]?.includes('token=guest-managed-token'));
+        assert.doesNotMatch(openedExternalPaths[0] ?? '', /token=/);
+        assert.match(openedExternalPaths[0] ?? '', /launchId=/);
 
         guestProvider.dispose();
         hostProvider.dispose();

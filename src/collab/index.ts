@@ -6,6 +6,7 @@ export type {
   CollaborationWebSocket,
   CollaborationWebSocketFactory,
   CollabParticipant,
+  CollabRoomJoinRequest,
   CollabRoomRole,
   CollabRoomSession,
   CollabRoomSnapshot,

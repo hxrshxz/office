@@ -23,6 +23,11 @@ export interface PixelAgentsLiveKitConfig {
 export interface PixelAgentsCollabConfig {
   mode?: 'local' | 'internet';
   backendUrl?: string;
+  invite?: {
+    roomId?: string;
+    expiresAt?: string;
+    signature?: string;
+  };
 }
 
 export interface PixelAgentsConfig {
@@ -79,6 +84,9 @@ export function readConfigFromJson(parsed: Partial<PixelAgentsConfig>): PixelAge
   const hasCollabConfig = parsedCollab && typeof parsedCollab === 'object';
   const collabMode = normalizeCollabMode(parsedCollab?.mode);
   const collabBackendUrl = normalizeConfiguredValue(parsedCollab?.backendUrl);
+  const collabInviteRoomId = normalizeConfiguredValue(parsedCollab?.invite?.roomId);
+  const collabInviteExpiresAt = normalizeConfiguredValue(parsedCollab?.invite?.expiresAt);
+  const collabInviteSignature = normalizeConfiguredValue(parsedCollab?.invite?.signature);
   return {
     externalAssetDirectories: Array.isArray(parsed.externalAssetDirectories)
       ? parsed.externalAssetDirectories.filter((d): d is string => typeof d === 'string')
@@ -99,7 +107,10 @@ export function readConfigFromJson(parsed: Partial<PixelAgentsConfig>): PixelAge
             ...(lkApiKey ? { apiKey: lkApiKey } : {}),
             ...(lkApiSecret ? { apiSecret: lkApiSecret } : {}),
             ...(lkServerUrl ? { serverUrl: lkServerUrl } : {}),
-            ...(lkApiKey && lkApiSecret && lkServerUrl ? { source: lkSource } : {}),
+            ...((lkServerUrl && lkSource === 'setup-token') ||
+            (lkApiKey && lkApiSecret && lkServerUrl)
+              ? { source: lkSource }
+              : {}),
           },
         }
       : {}),
@@ -108,6 +119,15 @@ export function readConfigFromJson(parsed: Partial<PixelAgentsConfig>): PixelAge
           collab: {
             ...(collabMode ? { mode: collabMode } : {}),
             ...(collabBackendUrl ? { backendUrl: collabBackendUrl } : {}),
+            ...(collabInviteRoomId && collabInviteExpiresAt && collabInviteSignature
+              ? {
+                  invite: {
+                    roomId: collabInviteRoomId,
+                    expiresAt: collabInviteExpiresAt,
+                    signature: collabInviteSignature,
+                  },
+                }
+              : {}),
           },
         }
       : {}),

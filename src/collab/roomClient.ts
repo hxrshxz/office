@@ -6,6 +6,7 @@ import type {
   CollaborationTransportInfo,
   CollaborationWebSocket,
   CollabRoomEventMessage,
+  CollabRoomJoinRequest,
   CollabRoomSession,
   CollabRoomSnapshot,
   CollabRoomSnapshotMessage,
@@ -129,6 +130,21 @@ class InProcessRoomClient implements RoomClient {
   private readonly participantId = crypto.randomUUID();
   private currentCallChannelKey: string | null = null;
 
+  private requireSession(): CollabRoomSession {
+    if (!this.session) {
+      throw new Error('Collaboration session required');
+    }
+    return this.session;
+  }
+
+  private requireHostSession(): CollabRoomSession {
+    const session = this.requireSession();
+    if (session.role !== 'host') {
+      throw new Error('Host authority required');
+    }
+    return session;
+  }
+
   getTransportInfo() {
     return { kind: 'in-process' as const };
   }
@@ -147,7 +163,8 @@ class InProcessRoomClient implements RoomClient {
     return this.session;
   }
 
-  async joinRoom(roomId: string): Promise<CollabRoomSession> {
+  async joinRoom(request: string | CollabRoomJoinRequest): Promise<CollabRoomSession> {
+    const roomId = typeof request === 'string' ? request : request.roomId;
     this.session = {
       roomId,
       role: 'guest',
@@ -163,35 +180,31 @@ class InProcessRoomClient implements RoomClient {
   }
 
   async publishSnapshot(snapshot: CollabRoomSnapshot): Promise<void> {
-    if (!this.session) {
-      return;
-    }
-    const room = hostRooms.get(this.session.roomId);
+    const session = this.requireHostSession();
+    const room = hostRooms.get(session.roomId);
     if (room) {
       room.snapshot = snapshot;
       const message: CollabRoomSnapshotMessage = {
-        roomId: this.session.roomId,
+        roomId: session.roomId,
         participants: room.participants,
         snapshot,
       };
-      for (const listener of roomSnapshotListeners.get(this.session.roomId) ?? []) {
+      for (const listener of roomSnapshotListeners.get(session.roomId) ?? []) {
         listener(message);
       }
     }
   }
 
   async publishEvent(event: OfficeEvent): Promise<void> {
-    if (!this.session) {
-      return;
-    }
-    const room = hostRooms.get(this.session.roomId);
+    const session = this.requireHostSession();
+    const room = hostRooms.get(session.roomId);
     if (room) {
       room.events.push(event);
       const message: CollabRoomEventMessage = {
-        roomId: this.session.roomId,
+        roomId: session.roomId,
         event,
       };
-      for (const listener of roomEventListeners.get(this.session.roomId) ?? []) {
+      for (const listener of roomEventListeners.get(session.roomId) ?? []) {
         listener(message);
       }
     }
@@ -221,7 +234,9 @@ class InProcessRoomClient implements RoomClient {
     }
   }
 
-  async sendLiveKitTokenResponse(_response: LiveKitTokenResponseMessage): Promise<void> {}
+  async sendLiveKitTokenResponse(_response: LiveKitTokenResponseMessage): Promise<void> {
+    this.requireHostSession();
+  }
 
   async requestLiveKitToken(
     request: RequestLiveKitTokenOptions,
@@ -303,10 +318,18 @@ class InProcessRoomClient implements RoomClient {
   }
 
   async joinCall(options: JoinCallOptions): Promise<void> {
+    const session = this.requireSession();
+    if (options.scope === 'room' && options.roomId !== session.roomId) {
+      throw new Error('Call join must target the active room');
+    }
     this.currentCallChannelKey = this.getCallChannelKey(options);
   }
 
   async leaveCall(options: JoinCallOptions): Promise<void> {
+    const session = this.requireSession();
+    if (options.scope === 'room' && options.roomId !== session.roomId) {
+      throw new Error('Call leave must target the active room');
+    }
     const targetKey = this.getCallChannelKey(options);
     if (this.currentCallChannelKey === targetKey) {
       this.unregisterCurrentCallListener();
@@ -315,6 +338,10 @@ class InProcessRoomClient implements RoomClient {
   }
 
   async sendCallSignal(signal: SignalingEnvelope): Promise<void> {
+    const session = this.requireSession();
+    if (signal.scope === 'room' && signal.roomId !== session.roomId) {
+      throw new Error('Call signal must target the active room');
+    }
     const channel = this.getCallChannel(signal);
     if (!channel) {
       return;
@@ -499,10 +526,13 @@ class BackendRoomClient implements RoomClient {
     return this.session;
   }
 
-  async joinRoom(roomId: string): Promise<CollabRoomSession> {
+  async joinRoom(request: string | CollabRoomJoinRequest): Promise<CollabRoomSession> {
+    const joinRequest: CollabRoomJoinRequest =
+      typeof request === 'string' ? { roomId: request } : request;
     this.session = await postJson<CollabRoomSession>(
       this.fetchImpl,
-      `${this.backendUrl}/rooms/${roomId}/join`,
+      `${this.backendUrl}/rooms/${joinRequest.roomId}/join`,
+      joinRequest.roomAuth ? { roomAuth: joinRequest.roomAuth } : undefined,
     );
     this.connectSocket();
     return this.session;

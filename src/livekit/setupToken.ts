@@ -2,15 +2,19 @@ export interface ResolvedSetupTokenConfig {
   collab?: {
     mode?: 'local' | 'internet';
     backendUrl?: string;
+    invite?: {
+      roomId: string;
+      expiresAt: string;
+      signature: string;
+    };
   };
-  livekit: {
-    apiKey: string;
-    apiSecret: string;
+  livekit?: {
     serverUrl: string;
+    source: 'hosted';
   };
 }
 
-const SETUP_TOKEN_PREFIX = 'pa_setup_v1_';
+const SETUP_TOKEN_PREFIX = 'pa_setup_v2_';
 
 function normalizeString(value: unknown): string {
   if (typeof value !== 'string') {
@@ -25,6 +29,9 @@ function normalizeString(value: unknown): string {
 
 export function parseSetupToken(token: string): ResolvedSetupTokenConfig {
   const normalizedToken = token.trim();
+  if (normalizedToken.startsWith('pa_setup_v1_')) {
+    throw new Error('Unsupported setup token version');
+  }
   if (!normalizedToken.startsWith(SETUP_TOKEN_PREFIX)) {
     throw new Error('Invalid setup token');
   }
@@ -46,8 +53,12 @@ export function parseSetupToken(token: string): ResolvedSetupTokenConfig {
   }
 
   const payload = parsed as {
-    collab?: { mode?: unknown; backendUrl?: unknown };
-    livekit?: { apiKey?: unknown; apiSecret?: unknown; serverUrl?: unknown };
+    collab?: {
+      mode?: unknown;
+      backendUrl?: unknown;
+      invite?: { roomId?: unknown; expiresAt?: unknown; signature?: unknown };
+    };
+    livekit?: { serverUrl?: unknown; source?: unknown; apiKey?: unknown; apiSecret?: unknown };
   };
 
   let collabMode: 'local' | 'internet' | undefined;
@@ -61,15 +72,30 @@ export function parseSetupToken(token: string): ResolvedSetupTokenConfig {
         ...(payload.collab.backendUrl !== undefined
           ? { backendUrl: normalizeString(payload.collab.backendUrl) }
           : {}),
+        ...(payload.collab.invite
+          ? {
+              invite: {
+                roomId: normalizeString(payload.collab.invite.roomId),
+                expiresAt: normalizeString(payload.collab.invite.expiresAt),
+                signature: normalizeString(payload.collab.invite.signature),
+              },
+            }
+          : {}),
+      }
+    : undefined;
+
+  const livekit = payload.livekit
+    ? {
+        serverUrl: normalizeString(payload.livekit.serverUrl),
+        source:
+          payload.livekit.source === 'hosted'
+            ? 'hosted'
+            : (normalizeString(payload.livekit.source) as 'hosted'),
       }
     : undefined;
 
   return {
     ...(collab && Object.keys(collab).length > 0 ? { collab } : {}),
-    livekit: {
-      apiKey: normalizeString(payload.livekit?.apiKey),
-      apiSecret: normalizeString(payload.livekit?.apiSecret),
-      serverUrl: normalizeString(payload.livekit?.serverUrl),
-    },
+    ...(livekit ? { livekit } : {}),
   };
 }

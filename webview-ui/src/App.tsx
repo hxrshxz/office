@@ -6,7 +6,7 @@ import { toMajorMinor } from './changelogData.js';
 import { ChatPanel } from './chat/ChatPanel.js';
 import { applyChatMessage, createChatPanelState, reduceChatPanelState } from './chat/chatState.js';
 import { CollabPanel } from './collab/CollabPanel.js';
-import type { CollabMirroredAgent } from './collab/types.js';
+import type { CollabMirroredAgent, CollabRoomJoinRequest } from './collab/types.js';
 import { useCollabState } from './collab/useCollabState.js';
 import { BottomToolbar } from './components/BottomToolbar.js';
 import { ChangelogModal } from './components/ChangelogModal.js';
@@ -251,6 +251,7 @@ function App() {
     inCall,
     roomName: activeCallRoomName,
     error: callError,
+    callStatus,
     joinCall,
     leaveCall,
   } = useCallState();
@@ -377,7 +378,11 @@ function App() {
       setPendingCreateRoomAfterServerStart(true);
       vscode.postMessage({ type: 'startLocalCollabServer' });
     },
-    onJoinRoom: ({ roomId, backendUrl }: { roomId: string; backendUrl?: string }) => {
+    onJoinRoom: ({
+      roomId,
+      backendUrl,
+      roomAuth,
+    }: CollabRoomJoinRequest & { backendUrl?: string }) => {
       if (
         backendUrl &&
         (collabState.config.mode !== 'internet' || collabState.config.backendUrl !== backendUrl)
@@ -392,7 +397,7 @@ function App() {
           ),
         );
       }
-      vscode.postMessage({ type: 'collabJoinRoom', roomId });
+      vscode.postMessage({ type: 'collabJoinRoom', roomId, roomAuth });
     },
     onSubmitSetupToken: (setupToken: string) => {
       vscode.postMessage({
@@ -598,6 +603,7 @@ function App() {
           );
         }}
         inCall={inCall}
+        callStatus={callStatus}
         callRoomName={preferredCallRoomName}
         callError={callError}
         onJoinCall={() => joinCall(collabState.roomId ?? undefined)}
