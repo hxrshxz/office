@@ -40,6 +40,27 @@ export interface LiveKitTokenResponse {
   issuedBy: LiveKitTokenIssuer;
 }
 
+export interface LiveKitLaunchSessionPayload {
+  /** Signed JWT token */
+  token: string;
+  /** LiveKit server URL to connect to */
+  serverUrl: string;
+  /** Room name encoded in the token */
+  roomName: string;
+}
+
+export type LiveKitLaunchStatus =
+  | 'waiting-for-launch'
+  | 'connecting'
+  | 'connected'
+  | 'launch-error';
+
+export interface LiveKitLaunchStatusUpdate {
+  launchId: string;
+  status: LiveKitLaunchStatus;
+  error?: string;
+}
+
 export interface CallServerInfo {
   /** Local HTTP port the call-ui companion page is served on */
   port: number;

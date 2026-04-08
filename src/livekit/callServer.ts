@@ -13,7 +13,11 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
 
-import type { CallServerInfo } from './types.js';
+import type {
+  CallServerInfo,
+  LiveKitLaunchSessionPayload,
+  LiveKitLaunchStatusUpdate,
+} from './types.js';
 
 /** MIME types for serving static files */
 const MIME_TYPES: Record<string, string> = {
@@ -33,6 +37,60 @@ const DEFAULT_MIME = 'application/octet-stream';
 
 let server: http.Server | null = null;
 let serverPort: number | null = null;
+const launchSessions = new Map<
+  string,
+  {
+    payload: LiveKitLaunchSessionPayload | null;
+    onStatus?: (update: LiveKitLaunchStatusUpdate) => void;
+  }
+>();
+
+function writeJson(
+  res: http.ServerResponse,
+  statusCode: number,
+  body: Record<string, unknown>,
+): void {
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(JSON.stringify(body));
+}
+
+function matchLaunchRoute(
+  pathname: string,
+): { launchId: string; kind: 'payload' | 'status' } | null {
+  const payloadMatch = /^\/api\/launch\/([^/]+)$/.exec(pathname);
+  if (payloadMatch) {
+    return { launchId: decodeURIComponent(payloadMatch[1] ?? ''), kind: 'payload' };
+  }
+  const statusMatch = /^\/api\/launch\/([^/]+)\/status$/.exec(pathname);
+  if (statusMatch) {
+    return { launchId: decodeURIComponent(statusMatch[1] ?? ''), kind: 'status' };
+  }
+  return null;
+}
+
+function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+    req.on('end', () => {
+      if (chunks.length === 0) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>);
+      } catch (error) {
+        reject(error);
+      }
+    });
+    req.on('error', reject);
+  });
+}
 
 /**
  * Resolve the directory where the built call-ui files live.
@@ -101,6 +159,73 @@ function serveFile(callUiDir: string, urlPath: string, res: http.ServerResponse)
   });
 }
 
+async function handleLaunchApi(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  pathname: string,
+): Promise<boolean> {
+  const route = matchLaunchRoute(pathname);
+  if (!route) {
+    return false;
+  }
+
+  const session = launchSessions.get(route.launchId);
+  if (!session) {
+    writeJson(res, 404, { error: 'Launch session not found' });
+    return true;
+  }
+
+  if (route.kind === 'payload') {
+    if (req.method !== 'GET') {
+      res.writeHead(405);
+      res.end('Method Not Allowed');
+      return true;
+    }
+    if (!session.payload) {
+      writeJson(res, 404, { error: 'Launch session already consumed' });
+      return true;
+    }
+    const payload = session.payload;
+    session.payload = null;
+    writeJson(res, 200, {
+      token: payload.token,
+      serverUrl: payload.serverUrl,
+      roomName: payload.roomName,
+    });
+    return true;
+  }
+
+  if (req.method !== 'POST') {
+    res.writeHead(405);
+    res.end('Method Not Allowed');
+    return true;
+  }
+
+  try {
+    const body = await readJsonBody(req);
+    const status = body.status;
+    const error = body.error;
+    if (
+      status !== 'waiting-for-launch' &&
+      status !== 'connecting' &&
+      status !== 'connected' &&
+      status !== 'launch-error'
+    ) {
+      writeJson(res, 400, { error: 'Invalid launch status' });
+      return true;
+    }
+    session.onStatus?.({
+      launchId: route.launchId,
+      status,
+      ...(typeof error === 'string' ? { error } : {}),
+    });
+    writeJson(res, 204, {});
+  } catch {
+    writeJson(res, 400, { error: 'Invalid JSON body' });
+  }
+  return true;
+}
+
 /**
  * Start the local HTTP server for the call-ui companion page.
  * Returns the server info with port and base URL.
@@ -125,7 +250,7 @@ export function startCallServer(extensionPath: string, preferredPort = 0): Promi
     const httpServer = http.createServer((req, res) => {
       // CORS headers for local development
       res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 
       if (req.method === 'OPTIONS') {
@@ -135,7 +260,11 @@ export function startCallServer(extensionPath: string, preferredPort = 0): Promi
       }
 
       const urlPath = new URL(req.url ?? '/', `http://localhost`).pathname;
-      serveFile(callUiDir, urlPath, res);
+      void handleLaunchApi(req, res, urlPath).then((handled) => {
+        if (!handled) {
+          serveFile(callUiDir, urlPath, res);
+        }
+      });
     });
 
     httpServer.on('error', (err) => {
@@ -169,15 +298,33 @@ export function startCallServer(extensionPath: string, preferredPort = 0): Promi
 export function stopCallServer(): Promise<void> {
   return new Promise((resolve) => {
     if (!server) {
+      launchSessions.clear();
       resolve();
       return;
     }
     server.close(() => {
       server = null;
       serverPort = null;
+      launchSessions.clear();
       resolve();
     });
   });
+}
+
+export function createLaunchSession(
+  payload: LiveKitLaunchSessionPayload,
+  onStatus?: (update: LiveKitLaunchStatusUpdate) => void,
+): string {
+  if (!server || serverPort === null) {
+    throw new Error('Call server is not running');
+  }
+  const launchId = crypto.randomUUID();
+  launchSessions.set(launchId, { payload, onStatus });
+  return launchId;
+}
+
+export function disposeLaunchSession(launchId: string): void {
+  launchSessions.delete(launchId);
 }
 
 /**

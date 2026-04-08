@@ -30,6 +30,7 @@ interface BottomToolbarProps {
   chatUnreadCount?: number;
   onToggleChat?: () => void;
   inCall?: boolean;
+  callStatus?: 'idle' | 'waiting-for-launch' | 'connecting' | 'joined' | 'error';
   callRoomName?: string | null;
   callError?: string | null;
   onJoinCall?: () => void;
@@ -91,6 +92,7 @@ export function BottomToolbar({
   chatUnreadCount = 0,
   onToggleChat,
   inCall = false,
+  callStatus = 'idle',
   callRoomName = null,
   callError = null,
   onJoinCall,
@@ -328,7 +330,13 @@ export function BottomToolbar({
       ) : null}
       {onJoinCall && onLeaveCall ? (
         <button
-          onClick={inCall ? onLeaveCall : onJoinCall}
+          onClick={
+            inCall
+              ? onLeaveCall
+              : callStatus === 'idle' || callStatus === 'error'
+                ? onJoinCall
+                : undefined
+          }
           onMouseEnter={() => setHovered('call')}
           onMouseLeave={() => setHovered(null)}
           style={
@@ -337,18 +345,24 @@ export function BottomToolbar({
               : {
                   ...btnBase,
                   background: hovered === 'call' ? 'var(--pixel-btn-hover-bg)' : btnBase.background,
+                  opacity: callStatus === 'idle' || callStatus === 'error' ? 1 : 0.6,
+                  cursor: callStatus === 'idle' || callStatus === 'error' ? 'pointer' : 'default',
                 }
           }
           title={
             callError
               ? `Call error: ${callError}`
-              : inCall
-                ? callRoomName
-                  ? `Leave call (${callRoomName})`
-                  : 'Leave call'
-                : callRoomName
-                  ? `Join call in room ${callRoomName}`
-                  : 'Join call'
+              : callStatus === 'waiting-for-launch'
+                ? 'Opening browser companion'
+                : callStatus === 'connecting'
+                  ? 'Connecting browser companion'
+                  : inCall
+                    ? callRoomName
+                      ? `Leave call (${callRoomName})`
+                      : 'Leave call'
+                    : callRoomName
+                      ? `Join call in room ${callRoomName}`
+                      : 'Join call'
           }
         >
           <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -363,7 +377,13 @@ export function BottomToolbar({
                 }}
               />
             )}
-            {inCall ? 'Leave' : 'Call'}
+            {inCall
+              ? 'Leave'
+              : callStatus === 'waiting-for-launch'
+                ? 'Launching'
+                : callStatus === 'connecting'
+                  ? 'Connecting'
+                  : 'Call'}
           </span>
         </button>
       ) : null}

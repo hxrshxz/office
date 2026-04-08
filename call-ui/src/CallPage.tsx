@@ -1,8 +1,9 @@
 /**
  * CallPage — LiveKit companion page for Pixel Agents voice + screen share.
  *
- * Opened by the extension in the default browser. Receives connection params
- * via URL search params: ?token=...&serverUrl=...&roomName=...
+ * Opened by the extension in the default browser. Receives a short-lived
+ * launch id via URL search params, then fetches the connection payload from
+ * the local extension server before connecting to LiveKit.
  *
  * Uses @livekit/components-react for the room UI with:
  * - Audio enabled by default
@@ -22,16 +23,22 @@ import {
   useTracks,
 } from '@livekit/components-react';
 import { Track } from 'livekit-client';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
-/** Parse connection params from URL */
-function useConnectionParams() {
+import {
+  fetchLaunchSession,
+  nextLaunchStatus,
+  parseLaunchId,
+  reportLaunchStatus,
+  type LaunchStatus,
+} from './launchSession.ts';
+
+/** Parse launch params from URL */
+function useLaunchParams() {
   return useMemo(() => {
-    const params = new URLSearchParams(window.location.search);
     return {
-      token: params.get('token') ?? '',
-      serverUrl: params.get('serverUrl') ?? '',
-      roomName: params.get('roomName') ?? '',
+      launchId: parseLaunchId(window.location.search),
+      baseUrl: window.location.origin,
     };
   }, []);
 }
@@ -65,29 +72,99 @@ function TrackGrid() {
 
 /** Main call page component */
 export function CallPage() {
-  const { token, serverUrl, roomName } = useConnectionParams();
+  const { launchId, baseUrl } = useLaunchParams();
+  const [launchStatus, setLaunchStatus] = useState<LaunchStatus>('waiting-for-launch');
+  const [launchError, setLaunchError] = useState<string | null>(null);
+  const [connection, setConnection] = useState<{
+    token: string;
+    serverUrl: string;
+    roomName: string;
+  } | null>(null);
   const [isConnected, setIsConnected] = useState(false);
+
+  useEffect(() => {
+    if (!launchId) {
+      setLaunchStatus('launch-error');
+      setLaunchError(
+        'Missing launch session. This page should be opened by the Pixel Agents extension.',
+      );
+      return;
+    }
+
+    let disposed = false;
+
+    void (async () => {
+      try {
+        const payload = await fetchLaunchSession(baseUrl, launchId);
+        if (disposed) {
+          return;
+        }
+        setConnection(payload);
+        setLaunchError(null);
+        setLaunchStatus((current) => nextLaunchStatus(current, 'launch-payload-loaded'));
+        await reportLaunchStatus(baseUrl, launchId, { status: 'connecting' });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Failed to load launch session.';
+        if (disposed) {
+          return;
+        }
+        setLaunchError(message);
+        setLaunchStatus('launch-error');
+        await reportLaunchStatus(baseUrl, launchId, { status: 'launch-error', error: message });
+      }
+    })();
+
+    return () => {
+      disposed = true;
+    };
+  }, [baseUrl, launchId]);
 
   const handleConnected = useCallback(() => {
     setIsConnected(true);
-  }, []);
+    setLaunchStatus((current) => nextLaunchStatus(current, 'room-connected'));
+    if (launchId) {
+      void reportLaunchStatus(baseUrl, launchId, { status: 'connected' });
+    }
+  }, [baseUrl, launchId]);
 
   const handleDisconnected = useCallback(() => {
     setIsConnected(false);
-  }, []);
+    if (launchStatus !== 'connected') {
+      const message = 'Failed to connect to the LiveKit room.';
+      setLaunchError(message);
+      setLaunchStatus('launch-error');
+      if (launchId) {
+        void reportLaunchStatus(baseUrl, launchId, { status: 'launch-error', error: message });
+      }
+    }
+  }, [baseUrl, launchId, launchStatus]);
 
-  // Missing params — show configuration error
-  if (!token || !serverUrl) {
+  if (!launchId || launchStatus === 'launch-error') {
     return (
       <div style={styles.container}>
         <div style={styles.errorCard}>
           <div style={styles.errorTitle}>Connection Error</div>
           <div style={styles.errorBody}>
-            Missing connection parameters. This page should be opened by the Pixel Agents extension.
+            {launchError ??
+              'Missing launch session. This page should be opened by the Pixel Agents extension.'}
           </div>
           <div style={styles.errorDetail}>
-            Required URL params: <code>token</code>, <code>serverUrl</code>, <code>roomName</code>
+            Required URL param: <code>launchId</code>
           </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!connection) {
+    return (
+      <div style={styles.container}>
+        <div style={styles.loadingCard}>
+          <div style={styles.headerTitle}>
+            <span style={styles.headerDot(false)} />
+            Pixel Agents Call
+          </div>
+          <div style={styles.loadingText}>Waiting for launch session...</div>
         </div>
       </div>
     );
@@ -96,8 +173,8 @@ export function CallPage() {
   return (
     <div style={styles.container}>
       <LiveKitRoom
-        serverUrl={serverUrl}
-        token={token}
+        serverUrl={connection.serverUrl}
+        token={connection.token}
         connect={true}
         audio={true}
         video={false}
@@ -111,7 +188,7 @@ export function CallPage() {
             <span style={styles.headerDot(isConnected)} />
             Pixel Agents Call
           </div>
-          {roomName && <div style={styles.headerRoom}>Room: {roomName}</div>}
+          {connection.roomName && <div style={styles.headerRoom}>Room: {connection.roomName}</div>}
         </div>
 
         {/* Main content — screen share grid */}
@@ -249,6 +326,23 @@ const styles = {
     display: 'flex',
     flexDirection: 'column' as const,
     gap: '12px',
+  },
+
+  loadingCard: {
+    maxWidth: '420px',
+    margin: 'auto',
+    padding: '24px',
+    background: '#181825',
+    border: '2px solid #313244',
+    boxShadow: '2px 2px 0px #0a0a14',
+    display: 'flex',
+    flexDirection: 'column' as const,
+    gap: '12px',
+  },
+
+  loadingText: {
+    fontSize: '14px',
+    lineHeight: '1.5',
   },
 
   errorTitle: {

@@ -8,6 +8,7 @@ export interface CallState {
   roomName: string | null;
   error: string | null;
   readiness: RoomCallReadiness;
+  callStatus: 'idle' | 'waiting-for-launch' | 'connecting' | 'joined' | 'error';
 }
 
 export type RoomCallReadiness =
@@ -32,6 +33,7 @@ export const initialLiveKitCallViewState: CallState = {
   roomName: null,
   error: null,
   readiness: 'unknown',
+  callStatus: 'idle',
 };
 
 export function applyLiveKitCallStatusMessage(
@@ -48,6 +50,7 @@ export function applyLiveKitCallStatusMessage(
       roomName: typeof message.roomName === 'string' ? message.roomName : null,
       error: null,
       readiness: state.readiness,
+      callStatus: 'joined',
     };
   }
   if (message.status === 'left') {
@@ -57,6 +60,7 @@ export function applyLiveKitCallStatusMessage(
       roomName: null,
       error: null,
       readiness: 'unknown',
+      callStatus: 'idle',
     };
   }
   if (message.status === 'error') {
@@ -66,6 +70,24 @@ export function applyLiveKitCallStatusMessage(
       roomName: null,
       error: typeof message.error === 'string' ? message.error : 'Call failed',
       readiness: state.readiness,
+      callStatus: 'error',
+    };
+  }
+  if (message.status === 'waiting-for-launch' || message.status === 'connecting') {
+    return {
+      ...state,
+      callUrl: typeof message.url === 'string' ? message.url : state.callUrl,
+      roomName: typeof message.roomName === 'string' ? message.roomName : state.roomName,
+      error: null,
+      callStatus: message.status,
+    };
+  }
+  if (message.status === 'launch-error') {
+    return {
+      ...state,
+      inCall: false,
+      error: typeof message.error === 'string' ? message.error : 'Call failed',
+      callStatus: 'error',
     };
   }
   if (message.status === 'ready') {
@@ -96,7 +118,7 @@ export function useCallState() {
   }, []);
 
   const joinCall = useCallback((roomName?: string) => {
-    setState((current) => ({ ...current, error: null }));
+    setState((current) => ({ ...current, error: null, callStatus: 'waiting-for-launch' }));
     vscode.postMessage({
       type: 'joinLiveKitCall',
       ...(typeof roomName === 'string' && roomName.trim() ? { roomName: roomName.trim() } : {}),
@@ -113,6 +135,7 @@ export function useCallState() {
     roomName: state.roomName,
     error: state.error,
     readiness: state.readiness,
+    callStatus: state.callStatus,
     joinCall,
     leaveCall,
   };
