@@ -463,6 +463,7 @@ async function main(): Promise<void> {
 
     if (request === './configPersistence.js') {
       return {
+        DEFAULT_COLLAB_BACKEND_URL: 'https://pixel-agents-collab.hxrshxz.workers.dev',
         readConfig() {
           return {
             externalAssetDirectories: [...persistedConfig.externalAssetDirectories],

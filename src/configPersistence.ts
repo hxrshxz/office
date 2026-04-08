@@ -4,6 +4,8 @@ import * as path from 'path';
 
 import { CONFIG_FILE_NAME, LAYOUT_FILE_DIR } from './constants.js';
 
+export const DEFAULT_COLLAB_BACKEND_URL = 'https://pixel-agents-collab.harshmastic.workers.dev';
+
 export interface PixelAgentsSpeechConfig {
   enabled?: boolean;
   bridgeUrl?: string;

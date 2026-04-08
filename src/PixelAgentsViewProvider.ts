@@ -38,7 +38,7 @@ import {
 } from './collab/index.js';
 import { buildInviteMetadata } from './collab/inviteMetadata.js';
 import { startCollabServer } from './collab/server.js';
-import { readConfig, writeConfig } from './configPersistence.js';
+import { DEFAULT_COLLAB_BACKEND_URL, readConfig, writeConfig } from './configPersistence.js';
 import {
   GLOBAL_KEY_ALWAYS_SHOW_LABELS,
   GLOBAL_KEY_LAST_SEEN_VERSION,
@@ -228,7 +228,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
 
   private getEffectiveCollabBackendUrl(): string | undefined {
     if (this.getConfiguredCollabMode() === 'internet') {
-      return this.getConfiguredCollabBackendUrl();
+      return this.getConfiguredCollabBackendUrl() ?? DEFAULT_COLLAB_BACKEND_URL;
     }
     return this.localCollabServerState.status === 'running'
       ? (this.localCollabServerState.backendUrl ?? undefined)
