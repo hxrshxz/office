@@ -22,8 +22,12 @@ function extractOpenCodeSessionMetadata(debugText: string): {
   serverUrl: string;
   sessionId: string;
 } {
-  const sessionIdMatch = debugText.match(/OpenCode session:\s*([^\nO]+)/i);
-  const serverUrlMatch = debugText.match(/OpenCode server:\s*(https?:\/\/[0-9.:]+)/i);
+  const sessionIdMatch = debugText.match(
+    /OpenCode session:\s*(.+?)(?=\s*OpenCode server:|\s*SSE:|\s*Status detail:|$)/i,
+  );
+  const serverUrlMatch = debugText.match(
+    /OpenCode server:\s*(.+?)(?=\s*SSE:|\s*Status detail:|\s*Tools:|$)/i,
+  );
 
   if (!sessionIdMatch || !serverUrlMatch) {
     throw new Error(`Could not extract OpenCode session metadata from debug view:\n${debugText}`);
@@ -31,7 +35,7 @@ function extractOpenCodeSessionMetadata(debugText: string): {
 
   return {
     sessionId: sessionIdMatch[1].trim(),
-    serverUrl: serverUrlMatch[1],
+    serverUrl: serverUrlMatch[1].trim(),
   };
 }
 
@@ -203,6 +207,25 @@ test('extractOpenCodeSessionMetadata reads session metadata from debug text', as
       ['Agent #1', 'OpenCode session: session-123', 'OpenCode server: http://127.0.0.1:4096'].join(
         '\n',
       ),
+    ),
+  ).toEqual({
+    sessionId: 'session-123',
+    serverUrl: 'http://127.0.0.1:4096',
+  });
+});
+
+test('extractOpenCodeSessionMetadata reads session metadata from live textContent format', async () => {
+  expect(
+    extractOpenCodeSessionMetadata(
+      [
+        'Agent #1',
+        'State: idle',
+        'JSONL connected | Lines: 0 | Last data: just now',
+        '/tmp/project/session.jsonl',
+        'OpenCode session: session-123',
+        'OpenCode server: http://127.0.0.1:4096',
+        'SSE: connected',
+      ].join(''),
     ),
   ).toEqual({
     sessionId: 'session-123',

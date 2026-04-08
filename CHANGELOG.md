@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.2.1-rc.1
+## v1.2.1
 
 ### Features
 
@@ -21,6 +21,7 @@
 
 ### Maintenance
 
+- Restore release packaging parity for `call-ui` and verify bundled VSIX companion assets
 - Add feature request template and update community docs ([#164](https://github.com/pablodelucca/pixel-agents/pull/164))
 - Bump Vite 8.0, ESLint 10, and various dependency updates
 - CI improvements: skip PR title check for Dependabot, restrict badge updates to main repo ([#181](https://github.com/pablodelucca/pixel-agents/pull/181))

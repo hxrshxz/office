@@ -43,6 +43,8 @@ jobs:
           cache: npm
           cache-dependency-path: |
             package-lock.json
+            collab-backend/package-lock.json
+            call-ui/package-lock.json
             webview-ui/package-lock.json
 
       - name: Install Root Dependencies
@@ -52,6 +54,16 @@ jobs:
       - name: Install Webview Dependencies
         id: install_webview
         working-directory: webview-ui
+        run: npm ci
+
+      - name: Install Call UI Dependencies
+        id: install_call_ui
+        working-directory: call-ui
+        run: npm ci
+
+      - name: Install Collab Backend Dependencies
+        id: install_collab_backend
+        working-directory: collab-backend
         run: npm ci
 
       # --- Quality Checks (blocking) ---
@@ -92,10 +104,22 @@ jobs:
 
       - name: Build
         id: build
-        if: always() && steps.install_root.outcome == 'success' && steps.install_webview.outcome == 'success'
-        run: |
-          node esbuild.js
-          cd webview-ui && npm run build
+        if: always() && steps.install_root.outcome == 'success' && steps.install_webview.outcome == 'success' && steps.install_call_ui.outcome == 'success' && steps.install_collab_backend.outcome == 'success'
+        run: npm run build
+        continue-on-error: true
+
+      - name: Collab Backend Tests
+        id: collab_backend_test
+        if: always() && steps.install_collab_backend.outcome == 'success'
+        working-directory: collab-backend
+        run: npm test
+        continue-on-error: true
+
+      - name: Collab Backend Runtime Tests
+        id: collab_backend_runtime
+        if: always() && steps.install_collab_backend.outcome == 'success'
+        working-directory: collab-backend
+        run: npm run test:runtime
         continue-on-error: true
 
       # --- Advisory Checks (non-blocking) ---
@@ -122,12 +146,16 @@ jobs:
           SETUP_NODE: ${{ steps.setup_node.outcome }}
           INSTALL_ROOT: ${{ steps.install_root.outcome }}
           INSTALL_WEBVIEW: ${{ steps.install_webview.outcome }}
+          INSTALL_CALL_UI: ${{ steps.install_call_ui.outcome }}
+          INSTALL_COLLAB_BACKEND: ${{ steps.install_collab_backend.outcome }}
           TYPE_CHECK: ${{ steps.type_check.outcome }}
           ROOT_LINT: ${{ steps.root_lint.outcome }}
           WEBVIEW_LINT: ${{ steps.webview_lint.outcome }}
           WEBVIEW_TEST: ${{ steps.webview_test.outcome }}
           FORMAT_CHECK: ${{ steps.format_check.outcome }}
           BUILD: ${{ steps.build.outcome }}
+          COLLAB_BACKEND_TEST: ${{ steps.collab_backend_test.outcome }}
+          COLLAB_BACKEND_RUNTIME: ${{ steps.collab_backend_runtime.outcome }}
           AUDIT_ROOT: ${{ steps.audit_root.outcome }}
           AUDIT_WEBVIEW: ${{ steps.audit_webview.outcome }}
         run: |
@@ -143,12 +171,16 @@ jobs:
             echo "| Setup Node | $(status "$SETUP_NODE") |"
             echo "| Install root deps | $(status "$INSTALL_ROOT") |"
             echo "| Install webview deps | $(status "$INSTALL_WEBVIEW") |"
+            echo "| Install call-ui deps | $(status "$INSTALL_CALL_UI") |"
+            echo "| Install collab-backend deps | $(status "$INSTALL_COLLAB_BACKEND") |"
             echo "| **Type check** | $(status "$TYPE_CHECK") |"
             echo "| **Root lint** | $(status "$ROOT_LINT") |"
             echo "| **Webview lint** | $(status "$WEBVIEW_LINT") |"
             echo "| **Webview tests** | $(status "$WEBVIEW_TEST") |"
             echo "| **Format check** | $(status "$FORMAT_CHECK") |"
             echo "| **Build** | $(status "$BUILD") |"
+            echo "| **Collab backend tests** | $(status "$COLLAB_BACKEND_TEST") |"
+            echo "| **Collab backend runtime** | $(status "$COLLAB_BACKEND_RUNTIME") |"
             echo "| Audit root _(advisory)_ | $(status "$AUDIT_ROOT") |"
             echo "| Audit webview _(advisory)_ | $(status "$AUDIT_WEBVIEW") |"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -162,17 +194,21 @@ jobs:
           SETUP_NODE: ${{ steps.setup_node.outcome }}
           INSTALL_ROOT: ${{ steps.install_root.outcome }}
           INSTALL_WEBVIEW: ${{ steps.install_webview.outcome }}
+          INSTALL_CALL_UI: ${{ steps.install_call_ui.outcome }}
+          INSTALL_COLLAB_BACKEND: ${{ steps.install_collab_backend.outcome }}
           TYPE_CHECK: ${{ steps.type_check.outcome }}
           ROOT_LINT: ${{ steps.root_lint.outcome }}
           WEBVIEW_LINT: ${{ steps.webview_lint.outcome }}
           WEBVIEW_TEST: ${{ steps.webview_test.outcome }}
           FORMAT_CHECK: ${{ steps.format_check.outcome }}
           BUILD: ${{ steps.build.outcome }}
+          COLLAB_BACKEND_TEST: ${{ steps.collab_backend_test.outcome }}
+          COLLAB_BACKEND_RUNTIME: ${{ steps.collab_backend_runtime.outcome }}
         run: |
           failed=0
-          for step in CHECKOUT SETUP_NODE INSTALL_ROOT INSTALL_WEBVIEW \
+          for step in CHECKOUT SETUP_NODE INSTALL_ROOT INSTALL_WEBVIEW INSTALL_CALL_UI INSTALL_COLLAB_BACKEND \
                       TYPE_CHECK ROOT_LINT WEBVIEW_LINT \
-                      WEBVIEW_TEST FORMAT_CHECK BUILD; do
+                      WEBVIEW_TEST FORMAT_CHECK BUILD COLLAB_BACKEND_TEST COLLAB_BACKEND_RUNTIME; do
             eval "val=\$$step"
             if [ "$val" != "success" ]; then
               echo "::error::$step failed"
@@ -205,6 +241,8 @@ jobs:
           cache: npm
           cache-dependency-path: |
             package-lock.json
+            collab-backend/package-lock.json
+            call-ui/package-lock.json
             webview-ui/package-lock.json
 
       - name: Restore VS Code Cache
@@ -232,8 +270,16 @@ jobs:
         working-directory: webview-ui
         run: npm ci
 
+      - name: Install Call UI Dependencies
+        working-directory: call-ui
+        run: npm ci
+
+      - name: Install Collab Backend Dependencies
+        working-directory: collab-backend
+        run: npm ci
+
       - name: Build
-        run: node esbuild.js
+        run: npm run build
 
       - name: Build Webview
         working-directory: webview-ui

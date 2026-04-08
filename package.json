@@ -2,7 +2,7 @@
   "name": "pixel-agents",
   "displayName": "Pixel Agents",
   "description": "Pixel art office where your OpenCode agents come to life as animated characters in VS Code",
-  "version": "1.2.1-rc.1",
+  "version": "1.2.1",
   "publisher": "pablodelucca",
   "repository": {
     "type": "git",
@@ -14,13 +14,6 @@
   },
   "icon": "icon.png",
   "license": "MIT",
-  "files": [
-    "dist/**",
-    "icon.png",
-    "README.md",
-    "LICENSE",
-    "CHANGELOG.md"
-  ],
   "engines": {
     "vscode": "^1.105.0"
   },
@@ -76,7 +69,7 @@
     }
   },
   "scripts": {
-    "vscode:prepublish": "npm run package",
+    "vscode:prepublish": "node -e \"const fs = require('node:fs'); const required = ['dist/extension.js', 'dist/call-ui/index.html']; for (const file of required) { if (!fs.existsSync(file)) { console.error('Missing prebuilt artifact: ' + file + '. Run npm run package first.'); process.exit(1); } }\"",
     "setup": "npm install --prefix call-ui && npm install --prefix webview-ui",
     "build:webview": "npm --prefix webview-ui run build",
     "build:call-ui": "npm --prefix call-ui run build",
@@ -85,7 +78,7 @@
     "watch": "npm-run-all -p watch:*",
     "watch:esbuild": "node esbuild.js --watch",
     "watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
-    "package": "npm run check-types && npm run lint && npm run build:call-ui && node esbuild.js --production && npm run build:webview",
+    "package": "npm run build:call-ui && node esbuild.js --production && npm run build:webview",
     "check-types": "tsc --noEmit",
     "prepare": "husky",
     "lint": "eslint src",
@@ -101,8 +94,8 @@
     "e2e:debug": "playwright test --config e2e/playwright.config.ts --debug",
     "e2e:live-opencode": "playwright test --config e2e/playwright.config.ts e2e/tests/live-opencode-smoke.spec.ts --workers=1",
     "test:webview": "npm --prefix webview-ui test",
-    "rc:check": "node --import tsx src/runtimeAdapter.test.ts && node --import tsx src/openCodeSession.test.ts && node --import tsx src/agentManager.test.ts && node --import tsx src/PixelAgentsViewProvider.test.ts && node --import tsx src/openCodeActivitySource.test.ts && node --import tsx src/extension.test.ts && npm run lint:webview && npm run test:webview && npm run build",
-    "release-check": "npm run rc:check && node -e \"const { spawnSync } = require('node:child_process'); const env = 'PIXEL_E2E_LIVE_OPENCODE'; if (process.env[env] !== '1') { console.error('release-check requires ' + env + '=1 so the live OpenCode smoke actually runs.'); process.exit(1); } const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm'; const result = spawnSync(npmCmd, ['run', 'e2e:live-opencode'], { stdio: 'inherit' }); process.exit(result.status ?? 1);\""
+    "rc:check": "node --import tsx src/runtimeAdapter.test.ts && node --import tsx src/openCodeSession.test.ts && node --import tsx src/agentManager.test.ts && node --import tsx src/PixelAgentsViewProvider.test.ts && node --import tsx src/openCodeActivitySource.test.ts && node --import tsx src/extension.test.ts && npm run lint:webview && npm run test:webview && npm run build && npm --prefix collab-backend test && npm --prefix collab-backend run check-types && npm --prefix collab-backend run test:runtime",
+    "release-check": "npm run rc:check && node -e \"const { spawnSync } = require('node:child_process'); const env = 'PIXEL_E2E_LIVE_OPENCODE'; if (process.env[env] !== '1') { console.error('release-check requires ' + env + '=1 so the live OpenCode smoke actually runs.'); process.exit(1); } const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm'; const result = spawnSync(npmCmd, ['run', 'e2e:live-opencode'], { stdio: 'inherit' }); process.exit(result.status ?? 1);\" && npx @vscode/vsce package --out artifacts/pixel-agents.vsix && node scripts/verify-vsix.mjs artifacts/pixel-agents.vsix"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^0.80.0",

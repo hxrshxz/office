@@ -31,9 +31,10 @@ function copyAssets() {
  */
 function copyCallUi() {
   const srcDir = path.join(__dirname, 'call-ui', 'dist');
+  const srcIndexPath = path.join(srcDir, 'index.html');
   const dstDir = path.join(__dirname, 'dist', 'call-ui');
 
-  if (fs.existsSync(srcDir)) {
+  if (fs.existsSync(srcIndexPath)) {
     // Remove existing dist/call-ui if present
     if (fs.existsSync(dstDir)) {
       fs.rmSync(dstDir, { recursive: true });
@@ -43,7 +44,9 @@ function copyCallUi() {
     fs.cpSync(srcDir, dstDir, { recursive: true });
     console.log('✓ Copied call-ui/dist/ → dist/call-ui/');
   } else {
-    console.log('ℹ️  call-ui/dist/ not found (build call-ui first)');
+    throw new Error(
+      'Missing call-ui/dist/index.html. Build call-ui before packaging the extension.',
+    );
   }
 }
 

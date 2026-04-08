@@ -31,6 +31,8 @@ jobs:
           cache: npm
           cache-dependency-path: |
             package-lock.json
+            collab-backend/package-lock.json
+            call-ui/package-lock.json
             webview-ui/package-lock.json
 
       - name: Install dependencies
@@ -40,8 +42,16 @@ jobs:
         run: npm ci
         working-directory: webview-ui
 
-      - name: Run source-only release checks
-        run: npm run rc:check
+      - name: Install call-ui dependencies
+        run: npm ci
+        working-directory: call-ui
+
+      - name: Install collab-backend dependencies
+        run: npm ci
+        working-directory: collab-backend
+
+      - name: Run full release checks
+        run: PIXEL_E2E_LIVE_OPENCODE=1 npm run release-check
 
       - name: Publish to VS Code Marketplace
         id: publish-vscode
@@ -49,6 +59,7 @@ jobs:
         with:
           pat: ${{ secrets.VSCE_PAT }}
           registryUrl: https://marketplace.visualstudio.com
+          extensionFile: artifacts/pixel-agents.vsix
           skipDuplicate: true
           dryRun: ${{ github.event_name != 'release' || inputs.dry_run }}
 
@@ -57,7 +68,7 @@ jobs:
         with:
           pat: ${{ secrets.OPEN_VSX_TOKEN }}
           registryUrl: https://open-vsx.org
-          extensionFile: ${{ steps.publish-vscode.outputs.vsixPath }}
+          extensionFile: artifacts/pixel-agents.vsix
           skipDuplicate: true
           dryRun: ${{ github.event_name != 'release' || inputs.dry_run }}
 
@@ -65,4 +76,4 @@ jobs:
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ steps.publish-vscode.outputs.vsixPath }}
+          files: artifacts/pixel-agents.vsix
