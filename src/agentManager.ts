@@ -9,15 +9,20 @@ import {
   WORKSPACE_KEY_AGENT_SEATS,
   WORKSPACE_KEY_AGENTS,
 } from './constants.js';
-import { ensureProjectScan, readNewLines, startFileWatching } from './fileWatcher.js';
 import { migrateAndLoadLayout } from './layoutPersistence.js';
+import {
+  createClaudeCodeTranscriptState,
+  getClaudeCodeTranscriptState,
+} from './runtimes/claudeCode/state.js';
 import {
   getDefaultRuntimeAdapter,
   getRuntimeAdapterById,
+  getTranscriptFileWatcher,
   getTranscriptRuntimeAdapter,
   resolveRestoreSession,
-} from './runtimeAdapter.js';
-import { cancelPermissionTimer, cancelWaitingTimer } from './timerManager.js';
+  runtimeSupportsTranscript,
+} from './runtimes/registry/runtimeRegistry.js';
+import { cancelPermissionTimer, cancelWaitingTimer } from './runtimes/shared/timerManager.js';
 import type { AgentState, PersistedAgent } from './types.js';
 
 export function buildCollabAgentSnapshots(agents: Map<number, AgentState>) {
@@ -48,9 +53,10 @@ export function getProjectDirPath(cwd?: string): string {
 
 export function getProjectDirPathForRuntime(runtimeId: string, cwd?: string): string {
   const runtime = getRuntimeAdapterById(runtimeId);
+  const transcript = runtime.transcript;
   const workspacePath = cwd || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.homedir();
   const projectDir = runtime.getProjectDir(workspacePath);
-  const resolvedProjectDir = runtime.resolveExistingProjectDir(projectDir);
+  const resolvedProjectDir = transcript?.resolveExistingProjectDir(projectDir) ?? projectDir;
   console.log(
     `[Pixel Agents] Project dir (${runtime.id}): ${workspacePath} → ${path.basename(projectDir)}`,
   );
@@ -64,7 +70,10 @@ export function getProjectDirPathForRuntime(runtimeId: string, cwd?: string): st
 
   if (!fs.existsSync(projectDir)) {
     try {
-      const projectsRoot = runtime.getGlobalProjectsRoot();
+      const projectsRoot = transcript?.getGlobalProjectsRoot();
+      if (!projectsRoot) {
+        return resolvedProjectDir;
+      }
       if (fs.existsSync(projectsRoot)) {
         const candidates = fs.readdirSync(projectsRoot);
         console.warn(
@@ -160,7 +169,7 @@ export async function launchRuntimeTerminal(
   const projectDir = getProjectDirPathForRuntime(runtime.id, cwd);
 
   // Pre-register expected JSONL file so project scan won't treat it as a /clear file
-  const expectedFile = runtime.getTranscriptFile(projectDir, sessionId);
+  const expectedFile = runtime.transcript?.getTranscriptFile(projectDir, sessionId);
   if (expectedFile) {
     knownJsonlFiles.add(expectedFile);
   }
@@ -168,17 +177,16 @@ export async function launchRuntimeTerminal(
   // Create agent immediately (before JSONL file exists)
   const id = nextAgentIdRef.current++;
   const folderName = isMultiRoot && cwd ? path.basename(cwd) : undefined;
+  const claudeCode = runtime.id === 'claude-code' ? createClaudeCodeTranscriptState() : undefined;
   const agent: AgentState = {
     id,
     runtimeId: runtime.id,
     terminalRef: terminal,
     isExternal: false,
     projectDir,
-    jsonlFile: expectedFile,
-    openCodeSessionId: runtime.id === 'opencode' ? sessionId : undefined,
-    openCodeServerUrl: launchedSession.serverUrl,
-    fileOffset: 0,
-    lineBuffer: '',
+    transcriptFile: expectedFile,
+    runtimeSession: { id: sessionId, serverUrl: launchedSession.serverUrl },
+    claudeCode,
     activeToolIds: new Set(),
     activeToolStatuses: new Map(),
     activeToolNames: new Map(),
@@ -189,10 +197,6 @@ export async function launchRuntimeTerminal(
     status: 'active',
     isWaiting: false,
     permissionSent: false,
-    hadToolsInTurn: false,
-    lastDataAt: 0,
-    linesProcessed: 0,
-    seenUnknownRecordTypes: new Set(),
     folderName,
   };
 
@@ -204,7 +208,7 @@ export async function launchRuntimeTerminal(
   await onAgentCreated?.(agent);
 
   if (expectedFile) {
-    ensureProjectScan(
+    getTranscriptFileWatcher(runtime.id)?.ensureProjectScan(
       projectDir,
       knownJsonlFiles,
       projectScanTimerRef,
@@ -226,19 +230,19 @@ export async function launchRuntimeTerminal(
 
   // Poll for the specific JSONL file to appear
   let pollCount = 0;
-  console.log(`[Pixel Agents] Agent ${id}: waiting for JSONL at ${agent.jsonlFile}`);
+  console.log(`[Pixel Agents] Agent ${id}: waiting for JSONL at ${agent.transcriptFile}`);
   const pollTimer = setInterval(() => {
     pollCount++;
     try {
-      if (fs.existsSync(agent.jsonlFile)) {
+      if (fs.existsSync(agent.transcriptFile!)) {
         console.log(
-          `[Pixel Agents] Agent ${id}: found JSONL file ${path.basename(agent.jsonlFile)} (after ${pollCount}s)`,
+          `[Pixel Agents] Agent ${id}: found JSONL file ${path.basename(agent.transcriptFile!)} (after ${pollCount}s)`,
         );
         clearInterval(pollTimer);
         jsonlPollTimers.delete(id);
-        startFileWatching(
+        getTranscriptFileWatcher(agent.runtimeId)?.startFileWatching(
           id,
-          agent.jsonlFile,
+          agent.transcriptFile!,
           agents,
           fileWatchers,
           pollingTimers,
@@ -246,7 +250,13 @@ export async function launchRuntimeTerminal(
           permissionTimers,
           webview,
         );
-        readNewLines(id, agents, waitingTimers, permissionTimers, webview);
+        getTranscriptFileWatcher(agent.runtimeId)?.readNewLines(
+          id,
+          agents,
+          waitingTimers,
+          permissionTimers,
+          webview,
+        );
       } else if (pollCount === 10) {
         // After 10s of polling, warn with path details to help diagnose path encoding mismatches
         const dirExists = fs.existsSync(projectDir);
@@ -266,7 +276,7 @@ export async function launchRuntimeTerminal(
         }
         console.warn(
           `[Pixel Agents] Agent ${id}: JSONL file not found after 10s. ` +
-            `Expected: ${agent.jsonlFile}. ${dirContents}`,
+            `Expected: ${agent.transcriptFile}. ${dirContents}`,
         );
       }
     } catch {
@@ -325,10 +335,9 @@ export function persistAgents(
       runtimeId: agent.runtimeId,
       terminalName: agent.terminalRef?.name ?? '',
       isExternal: agent.isExternal || undefined,
-      jsonlFile: agent.jsonlFile,
+      transcriptFile: agent.transcriptFile,
       projectDir: agent.projectDir,
-      openCodeSessionId: agent.openCodeSessionId,
-      openCodeServerUrl: agent.openCodeServerUrl,
+      runtimeSession: agent.runtimeSession,
       folderName: agent.folderName,
     });
   }
@@ -354,8 +363,6 @@ export async function restoreAgents(
   const persisted = context.workspaceState.get<PersistedAgent[]>(WORKSPACE_KEY_AGENTS, []);
   if (persisted.length === 0) return;
 
-  const openCodeRestoreFailureDetail = 'OpenCode session could not be reattached';
-
   const liveTerminals = vscode.window.terminals;
   let maxId = 0;
   let maxIdx = 0;
@@ -367,9 +374,21 @@ export async function restoreAgents(
     }
 
     const runtime = getRuntimeAdapterById(p.runtimeId);
+    // Backward-compat: read legacy `jsonlFile` field when `transcriptFile` is absent
+    const transcriptFile = p.transcriptFile ?? p.jsonlFile;
+    const persistedRuntimeSession =
+      p.runtimeSession ??
+      (p.openCodeSessionId
+        ? {
+            id: p.openCodeSessionId,
+            serverUrl: p.openCodeServerUrl,
+          }
+        : undefined);
+    const restoreFailureDetail =
+      runtime.restoreSessionFailureDetail ?? 'Session could not be reattached';
     let terminal: vscode.Terminal | undefined;
     const isExternal = p.isExternal ?? false;
-    let degradedOpenCodeRestore = false;
+    let degradedRestore = false;
     let restoredSession:
       | {
           command: string | null;
@@ -378,9 +397,9 @@ export async function restoreAgents(
       | undefined;
 
     if (isExternal) {
-      // External agents — restore if JSONL file still exists on disk
+      // External agents — restore if transcript file still exists on disk
       try {
-        if (!fs.existsSync(p.jsonlFile)) continue;
+        if (!transcriptFile || !fs.existsSync(transcriptFile)) continue;
       } catch {
         continue;
       }
@@ -388,7 +407,10 @@ export async function restoreAgents(
       // Terminal agents — find matching terminal by name
       terminal = liveTerminals.find((t) => t.name === p.terminalName);
       if (!terminal) {
-        if (runtime.id !== 'opencode' || !p.openCodeSessionId) {
+        if (!runtime.keepsTerminalSessionWithoutTranscript) {
+          continue;
+        }
+        if (!persistedRuntimeSession?.id) {
           continue;
         }
 
@@ -396,19 +418,19 @@ export async function restoreAgents(
           restoredSession = await resolveRestoreSession(
             runtime.id,
             p.projectDir,
-            p.openCodeSessionId,
-            p.openCodeServerUrl,
+            persistedRuntimeSession.id,
+            persistedRuntimeSession.serverUrl,
           );
         } catch (error) {
-          const detail = error instanceof Error ? error.message : openCodeRestoreFailureDetail;
-          console.error(`[Pixel Agents] Restored OpenCode agent ${p.id}: ${detail}`);
-          restoredSession = { command: null, serverUrl: p.openCodeServerUrl };
+          const detail = error instanceof Error ? error.message : restoreFailureDetail;
+          console.error(`[Pixel Agents] Restored ${runtime.displayName} agent ${p.id}: ${detail}`);
+          restoredSession = { command: null, serverUrl: persistedRuntimeSession.serverUrl };
         }
 
         if (!restoredSession.command) {
-          degradedOpenCodeRestore = true;
+          degradedRestore = true;
           console.warn(
-            `[Pixel Agents] Restored OpenCode agent ${p.id}: ${openCodeRestoreFailureDetail}`,
+            `[Pixel Agents] Restored ${runtime.displayName} agent ${p.id}: ${restoreFailureDetail}`,
           );
         }
 
@@ -419,7 +441,9 @@ export async function restoreAgents(
           });
           terminal.show();
           terminal.sendText(restoredSession.command);
-          console.log(`[Pixel Agents] Restored OpenCode agent ${p.id}: reattached terminal`);
+          console.log(
+            `[Pixel Agents] Restored ${runtime.displayName} agent ${p.id}: reattached terminal`,
+          );
         }
       }
     }
@@ -430,11 +454,9 @@ export async function restoreAgents(
       terminalRef: terminal,
       isExternal,
       projectDir: p.projectDir,
-      jsonlFile: p.jsonlFile,
-      openCodeSessionId: p.openCodeSessionId,
-      openCodeServerUrl: p.openCodeServerUrl,
-      fileOffset: 0,
-      lineBuffer: '',
+      transcriptFile,
+      runtimeSession: persistedRuntimeSession,
+      claudeCode: transcriptFile ? createClaudeCodeTranscriptState() : undefined,
       activeToolIds: new Set(),
       activeToolStatuses: new Map(),
       activeToolNames: new Map(),
@@ -442,23 +464,21 @@ export async function restoreAgents(
       activeSubagentToolNames: new Map(),
       activeSubagentTaskLabels: new Map(),
       backgroundAgentToolIds: new Set(),
-      status: degradedOpenCodeRestore ? 'error' : 'active',
-      statusDetail: degradedOpenCodeRestore ? openCodeRestoreFailureDetail : undefined,
+      status: degradedRestore ? 'error' : 'active',
+      statusDetail: degradedRestore ? restoreFailureDetail : undefined,
       isWaiting: false,
       permissionSent: false,
-      hadToolsInTurn: false,
-      lastDataAt: 0,
-      linesProcessed: 0,
-      seenUnknownRecordTypes: new Set(),
       folderName: p.folderName,
     };
 
     agents.set(p.id, agent);
-    if (p.jsonlFile) {
-      knownJsonlFiles.add(p.jsonlFile);
+    if (transcriptFile) {
+      knownJsonlFiles.add(transcriptFile);
     }
     if (isExternal) {
-      console.log(`[Pixel Agents] Restored external agent ${p.id} → ${path.basename(p.jsonlFile)}`);
+      console.log(
+        `[Pixel Agents] Restored external agent ${p.id} → ${path.basename(transcriptFile ?? '')}`,
+      );
     } else {
       console.log(`[Pixel Agents] Restored agent ${p.id} → terminal "${p.terminalName}"`);
     }
@@ -471,38 +491,44 @@ export async function restoreAgents(
       if (idx > maxIdx) maxIdx = idx;
     }
 
-    restoredProjectDir = p.jsonlFile ? p.projectDir : restoredProjectDir;
+    restoredProjectDir = transcriptFile ? p.projectDir : restoredProjectDir;
 
-    if (!p.jsonlFile) {
-      if (terminal && p.openCodeSessionId) {
+    if (!transcriptFile) {
+      if (terminal && persistedRuntimeSession?.id) {
         try {
           const resolvedSession =
             restoredSession ??
             (await resolveRestoreSession(
               runtime.id,
               p.projectDir,
-              p.openCodeSessionId,
-              p.openCodeServerUrl,
+              persistedRuntimeSession.id,
+              persistedRuntimeSession.serverUrl,
             ));
           if (resolvedSession.serverUrl) {
-            agent.openCodeServerUrl = resolvedSession.serverUrl;
+            agent.runtimeSession = {
+              id: agent.runtimeSession?.id ?? persistedRuntimeSession.id,
+              serverUrl: resolvedSession.serverUrl,
+            };
           }
           const reopenCommand = resolvedSession.command;
-          if (reopenCommand && runtime.id !== 'opencode') {
+          if (reopenCommand && runtime.restoreTerminalSessionBySendingCommand !== false) {
             terminal.sendText(reopenCommand);
-          } else if (runtime.id === 'opencode') {
+          } else if (runtime.restoreTerminalSessionBySendingCommand === false) {
             console.log(
               restoredSession
-                ? `[Pixel Agents] Restored OpenCode agent ${p.id}: reattached missing terminal from persisted session metadata`
-                : `[Pixel Agents] Restored OpenCode agent ${p.id}: preserving restored session metadata without injecting attach`,
+                ? `[Pixel Agents] Restored ${runtime.displayName} agent ${p.id}: reattached missing terminal from persisted session metadata`
+                : `[Pixel Agents] Restored ${runtime.displayName} agent ${p.id}: preserving restored session metadata without injecting attach`,
             );
           }
         } catch (error) {
-          if (runtime.id === 'opencode') {
-            const detail = error instanceof Error ? error.message : 'OpenCode reattach failed';
+          if (runtime.restoreTerminalSessionBySendingCommand === false) {
+            const detail =
+              error instanceof Error ? error.message : `${runtime.displayName} reattach failed`;
             agent.status = 'error';
             agent.statusDetail = detail;
-            console.error(`[Pixel Agents] Restored OpenCode agent ${p.id}: ${detail}`);
+            console.error(
+              `[Pixel Agents] Restored ${runtime.displayName} agent ${p.id}: ${detail}`,
+            );
           } else {
             throw error;
           }
@@ -511,14 +537,14 @@ export async function restoreAgents(
       continue;
     }
 
-    // Start file watching if JSONL exists, skipping to end of file
+    // Start file watching if transcript file exists, skipping to end of file
     try {
-      if (fs.existsSync(p.jsonlFile)) {
-        const stat = fs.statSync(p.jsonlFile);
-        agent.fileOffset = stat.size;
-        startFileWatching(
+      if (fs.existsSync(transcriptFile!)) {
+        const stat = fs.statSync(transcriptFile!);
+        getClaudeCodeTranscriptState(agent).fileOffset = stat.size;
+        getTranscriptFileWatcher(agent.runtimeId)?.startFileWatching(
           p.id,
-          p.jsonlFile,
+          transcriptFile!,
           agents,
           fileWatchers,
           pollingTimers,
@@ -530,15 +556,15 @@ export async function restoreAgents(
         // Poll for the file to appear
         const pollTimer = setInterval(() => {
           try {
-            if (fs.existsSync(agent.jsonlFile)) {
+            if (agent.transcriptFile && fs.existsSync(agent.transcriptFile)) {
               console.log(`[Pixel Agents] Restored agent ${p.id}: found JSONL file`);
               clearInterval(pollTimer);
               jsonlPollTimers.delete(p.id);
-              const stat = fs.statSync(agent.jsonlFile);
-              agent.fileOffset = stat.size;
-              startFileWatching(
+              const stat = fs.statSync(agent.transcriptFile);
+              getClaudeCodeTranscriptState(agent).fileOffset = stat.size;
+              getTranscriptFileWatcher(agent.runtimeId)?.startFileWatching(
                 p.id,
-                agent.jsonlFile,
+                agent.transcriptFile,
                 agents,
                 fileWatchers,
                 pollingTimers,
@@ -566,17 +592,22 @@ export async function restoreAgents(
       ([, a]) =>
         !a.isExternal &&
         a.terminalRef &&
-        // Presence-first OpenCode restores may not have a transcript path yet,
-        // so they can never satisfy the "received data" condition used by this prune.
-        !(a.runtimeId === 'opencode' && !a.jsonlFile) &&
-        Boolean(a.jsonlFile),
+        !(
+          getRuntimeAdapterById(a.runtimeId).keepsTerminalSessionWithoutTranscript &&
+          !a.transcriptFile
+        ) &&
+        runtimeSupportsTranscript(a.runtimeId),
     )
     .map(([id]) => id);
   if (restoredTerminalIds.length > 0) {
     setTimeout(() => {
       for (const id of restoredTerminalIds) {
         const agent = agents.get(id);
-        if (agent && !agent.isExternal && agent.linesProcessed === 0) {
+        if (
+          agent &&
+          !agent.isExternal &&
+          getClaudeCodeTranscriptState(agent).linesProcessed === 0
+        ) {
           console.log(`[Pixel Agents] Removing restored terminal agent ${id}: no data received`);
           agent.terminalRef?.dispose();
           removeAgent(
@@ -608,7 +639,7 @@ export async function restoreAgents(
 
   // Start project scan for /clear detection
   if (restoredProjectDir) {
-    ensureProjectScan(
+    getTranscriptFileWatcher()?.ensureProjectScan(
       restoredProjectDir,
       knownJsonlFiles,
       projectScanTimerRef,

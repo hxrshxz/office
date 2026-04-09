@@ -55,13 +55,6 @@ import {
   OPENCODE_ACTIVITY_ATTACH_RETRY_DELAY_MS,
   WORKSPACE_KEY_AGENT_SEATS,
 } from './constants.js';
-import {
-  dismissedJsonlFiles,
-  ensureProjectScan,
-  isTrackedProjectDir,
-  startExternalSessionScanning,
-  startStaleExternalAgentCheck,
-} from './fileWatcher.js';
 import type { LayoutWatcher } from './layoutPersistence.js';
 import { readLayoutFromFile, watchLayoutFile, writeLayoutToFile } from './layoutPersistence.js';
 import {
@@ -77,12 +70,19 @@ import type {
   LiveKitLaunchStatusUpdate,
   LiveKitTokenResponse,
 } from './livekit/types.js';
-import type { OpenCodeOfficeEvent } from './openCodeActivitySource.js';
-import { OpenCodeActivitySource } from './openCodeActivitySource.js';
-import { deliverPromptToAgent } from './promptDelivery.js';
-import { getOpenCodeLaunchFailureMessage } from './runtimeAdapter.js';
+import { peekClaudeCodeTranscriptState } from './runtimes/claudeCode/state.js';
+import type { RuntimeActivityManager } from './runtimes/contracts/runtimeAdapter.js';
+import { isOfficeEventMessage } from './runtimes/normalized/officeEvents.js';
+import {
+  getOpenCodeLaunchFailureMessage,
+  getRuntimeActivityManager,
+  getRuntimeAdapterById,
+  getTranscriptFileWatcher,
+  runtimeSupportsTranscript,
+} from './runtimes/registry/runtimeRegistry.js';
+import { deliverPromptToAgent } from './runtimes/shared/promptDelivery.js';
 import { getSpeechBridgeConfigState, HandyBridgeRuntime } from './speech/index.js';
-import type { AgentState, OpenCodeActivityTransport, SettingsLoadedMessage } from './types.js';
+import type { AgentState, OfficeEvent, SettingsLoadedMessage } from './types.js';
 
 function normalizeConfiguredString(value: unknown): string | undefined {
   if (typeof value !== 'string') {
@@ -127,9 +127,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
   // Cross-window layout sync
   layoutWatcher: LayoutWatcher | null = null;
 
-  // Backend-only scaffold for OpenCode activity transport.
-  openCodeActivitySources = new Map<number, OpenCodeActivitySource>();
-  openCodeActivityRetryTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  private readonly runtimeActivityManagers = new Map<string, RuntimeActivityManager>();
   private roomClient: RoomClient = createRoomClient();
   private roomStatePublisher = new RoomStatePublisher(this.roomClient, () =>
     this.buildCollabRoomSnapshot(),
@@ -164,6 +162,23 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
 
   constructor(private readonly context: vscode.ExtensionContext) {}
 
+  private getRuntimeActivityManager(runtimeId: string): RuntimeActivityManager | null {
+    const existing = this.runtimeActivityManagers.get(runtimeId);
+    if (existing) {
+      return existing;
+    }
+
+    const manager = getRuntimeActivityManager(runtimeId, {
+      onEvent: (event) => {
+        this.handleNormalizedOfficeEvent(event);
+      },
+    });
+    if (manager) {
+      this.runtimeActivityManagers.set(runtimeId, manager);
+    }
+    return manager;
+  }
+
   private get extensionUri(): vscode.Uri {
     return this.context.extensionUri;
   }
@@ -180,8 +195,8 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     return {
       ...webview,
       postMessage: async (message: Record<string, unknown>) => {
-        if (this.isOfficeEventMessage(message)) {
-          await this.emitTranscriptOfficeEvent(message as unknown as OpenCodeOfficeEvent);
+        if (isOfficeEventMessage(message)) {
+          await this.emitTranscriptOfficeEvent(message as OfficeEvent);
         }
         if (
           (message.type === 'agentCreated' || message.type === 'agentClosed') &&
@@ -192,25 +207,6 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
         return webview.postMessage(message);
       },
     } as vscode.Webview;
-  }
-
-  private isOfficeEventMessage(message: Record<string, unknown>): boolean {
-    if (typeof message.type !== 'string' || typeof message.id !== 'number') {
-      return false;
-    }
-    return new Set([
-      'agentStatus',
-      'agentToolsClear',
-      'agentToolStart',
-      'agentToolDone',
-      'agentToolPermission',
-      'agentToolPermissionClear',
-      'subagentToolStart',
-      'subagentToolDone',
-      'subagentClear',
-      'subagentToolPermission',
-      'agentIdle',
-    ]).has(message.type);
   }
 
   private buildCollabRoomSnapshot(): CollabRoomSnapshot {
@@ -539,7 +535,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     await this.roomClient.sendChatMessage(message.channel, text);
   }
 
-  private async emitTranscriptOfficeEvent(event: OpenCodeOfficeEvent): Promise<void> {
+  private async emitTranscriptOfficeEvent(event: OfficeEvent): Promise<void> {
     if (this.collabRoomSession?.role !== 'host') {
       return;
     }
@@ -601,7 +597,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
 
   private hasTranscriptBackedAgents(): boolean {
     for (const agent of this.agents.values()) {
-      if (agent.jsonlFile) {
+      if (runtimeSupportsTranscript(agent.runtimeId)) {
         return true;
       }
     }
@@ -615,91 +611,9 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
   }
 
-  private getOpenCodeActivityTransport(): OpenCodeActivityTransport | null {
-    return {
-      async subscribe(serverUrl, sessionId, projectDir, onEvent, onError, onComplete) {
-        const controller = new AbortController();
-        try {
-          const response = await fetch(`${serverUrl}/event`, {
-            signal: controller.signal,
-          });
-          if (!response.ok || !response.body) {
-            controller.abort();
-            return null;
-          }
-
-          const reader = response.body.getReader();
-          const decoder = new TextDecoder();
-          let buffer = '';
-          let failed = false;
-
-          const consumeBufferedEvents = (): void => {
-            let boundaryMatch = buffer.match(/\r?\n\r?\n/);
-            while (boundaryMatch && boundaryMatch.index !== undefined) {
-              const boundaryStart = boundaryMatch.index;
-              const boundaryLength = boundaryMatch[0].length;
-              const rawEvent = buffer.slice(0, boundaryStart);
-              buffer = buffer.slice(boundaryStart + boundaryLength);
-              for (const line of rawEvent.split(/\r?\n/)) {
-                if (!line.startsWith('data:')) {
-                  continue;
-                }
-                const payload = line.slice(5).trim();
-                if (!payload) {
-                  continue;
-                }
-                try {
-                  onEvent(JSON.parse(payload));
-                } catch {
-                  // Ignore malformed events for the coarse milestone.
-                }
-              }
-              boundaryMatch = buffer.match(/\r?\n\r?\n/);
-            }
-          };
-
-          void (async () => {
-            try {
-              while (true) {
-                const { done, value } = await reader.read();
-                if (done) {
-                  break;
-                }
-
-                buffer += decoder.decode(value, { stream: true });
-                consumeBufferedEvents();
-              }
-              buffer += decoder.decode();
-              consumeBufferedEvents();
-            } catch {
-              // Dispose-driven aborts and transport failures should not break the extension host.
-              if (!controller.signal.aborted) {
-                failed = true;
-                console.log(`[OpenCode SSE] connection error`);
-                onError?.(new Error('OpenCode activity stream disconnected'));
-              }
-            } finally {
-              reader.releaseLock();
-              if (!controller.signal.aborted && !failed) {
-                onComplete?.();
-              }
-            }
-          })();
-
-          return {
-            dispose() {
-              controller.abort();
-            },
-          };
-        } catch {
-          controller.abort();
-          return null;
-        }
-      },
-    };
-  }
-
-  private handleNormalizedOfficeEvent(event: OpenCodeOfficeEvent): void {
+  private handleNormalizedOfficeEvent(
+    event: AgentState extends never ? never : import('./types.js').OfficeEvent,
+  ): void {
     if (event.type === 'liveKitCallReadiness') {
       return;
     }
@@ -835,87 +749,44 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
-  private async attachOpenCodeActivitySource(agent: AgentState): Promise<void> {
-    this.clearOpenCodeActivityAttachRetry(agent.id);
+  private async attachRuntimeActivitySource(agent: AgentState): Promise<void> {
     if (this.agents.get(agent.id) !== agent) {
       return;
     }
-    if (agent.runtimeId !== 'opencode' || !agent.openCodeSessionId || !agent.openCodeServerUrl) {
-      return;
-    }
-    if (this.openCodeActivitySources.has(agent.id)) {
-      return;
-    }
-
-    const transport = this.getOpenCodeActivityTransport();
-    if (!transport) {
-      return;
-    }
-
-    const source = new OpenCodeActivitySource({
-      agentId: agent.id,
-      sessionId: agent.openCodeSessionId,
-      serverUrl: agent.openCodeServerUrl,
-      projectDir: agent.projectDir,
-      transport,
-      onEvent: (event) => {
-        this.handleNormalizedOfficeEvent(event);
-      },
-      onTerminalFailure: () => {
-        if (this.openCodeActivitySources.get(agent.id) === source) {
-          this.openCodeActivitySources.delete(agent.id);
-        }
-        if (agent.terminalRef) {
-          this.scheduleOpenCodeActivityAttachRetry(agent);
-        }
-      },
-    });
-
-    this.openCodeActivitySources.set(agent.id, source);
-
-    const connected = await source.connect();
-    if (connected) {
-      return;
-    }
+    await this.getRuntimeActivityManager(agent.runtimeId)?.attach(agent);
   }
 
-  private async attachOpenCodeActivitySources(): Promise<void> {
-    const tasks: Promise<void>[] = [];
-    for (const [, agent] of this.agents) {
-      tasks.push(this.attachOpenCodeActivitySource(agent));
-    }
-    await Promise.all(tasks);
-  }
-
-  private scheduleOpenCodeActivityAttachRetry(agent: AgentState): void {
-    this.clearOpenCodeActivityAttachRetry(agent.id);
-    const timer = setTimeout(() => {
-      this.openCodeActivityRetryTimers.delete(agent.id);
-      if (this.agents.get(agent.id) !== agent) {
-        return;
+  private async attachRuntimeActivitySources(): Promise<void> {
+    const managers = new Set<RuntimeActivityManager>();
+    for (const agent of this.agents.values()) {
+      const manager = this.getRuntimeActivityManager(agent.runtimeId);
+      if (manager) {
+        managers.add(manager);
       }
-      void this.attachOpenCodeActivitySource(agent);
-    }, OPENCODE_ACTIVITY_ATTACH_RETRY_DELAY_MS);
-    this.openCodeActivityRetryTimers.set(agent.id, timer);
+    }
+    await Promise.all([...managers].map((manager) => manager.attachAll(this.agents.values())));
   }
 
-  private clearOpenCodeActivityAttachRetry(agentId: number): void {
-    const timer = this.openCodeActivityRetryTimers.get(agentId);
-    if (!timer) {
+  private disposeRuntimeActivitySource(agentId: number): void {
+    const agent = this.agents.get(agentId);
+    if (!agent) {
       return;
     }
-    clearTimeout(timer);
-    this.openCodeActivityRetryTimers.delete(agentId);
+    this.getRuntimeActivityManager(agent.runtimeId)?.dispose(agentId);
   }
 
-  private disposeOpenCodeActivitySource(agentId: number): void {
-    this.clearOpenCodeActivityAttachRetry(agentId);
-    const source = this.openCodeActivitySources.get(agentId);
-    if (!source) {
-      return;
-    }
-    source.dispose();
-    this.openCodeActivitySources.delete(agentId);
+  private removeTrackedAgent(agentId: number): void {
+    this.disposeRuntimeActivitySource(agentId);
+    removeAgent(
+      agentId,
+      this.agents,
+      this.fileWatchers,
+      this.pollingTimers,
+      this.waitingTimers,
+      this.permissionTimers,
+      this.jsonlPollTimers,
+      this.persistAgents,
+    );
   }
 
   private async createRuntimeBackedAgent(
@@ -942,7 +813,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
       folderPath,
       bypassPermissions,
       async (createdAgent) => {
-        await this.attachOpenCodeActivitySource(createdAgent);
+        await this.attachRuntimeActivitySource(createdAgent);
       },
     );
 
@@ -1101,33 +972,18 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
         if (agent) {
           if (agent.terminalRef) {
             agent.terminalRef.dispose();
-            removeAgent(
-              message.id,
-              this.agents,
-              this.fileWatchers,
-              this.pollingTimers,
-              this.waitingTimers,
-              this.permissionTimers,
-              this.jsonlPollTimers,
-              this.persistAgents,
-            );
-            this.disposeOpenCodeActivitySource(message.id);
+            this.removeTrackedAgent(message.id);
             await this.roomAwareWebview?.postMessage({ type: 'agentClosed', id: message.id });
           } else {
             // External agent — remove from tracking and dismiss the file
             // so the external scanner doesn't re-adopt it
-            dismissedJsonlFiles.set(agent.jsonlFile, Date.now());
-            removeAgent(
-              message.id,
-              this.agents,
-              this.fileWatchers,
-              this.pollingTimers,
-              this.waitingTimers,
-              this.permissionTimers,
-              this.jsonlPollTimers,
-              this.persistAgents,
-            );
-            this.disposeOpenCodeActivitySource(message.id);
+            if (agent.transcriptFile) {
+              getTranscriptFileWatcher('claude-code')?.dismissedFiles.set(
+                agent.transcriptFile,
+                Date.now(),
+              );
+            }
+            this.removeTrackedAgent(message.id);
             this.roomAwareWebview?.postMessage({ type: 'agentClosed', id: message.id });
           }
         }
@@ -1158,8 +1014,9 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
         this.watchAllSessions.current = enabled;
         if (enabled) {
           // Clear only toggle-specific dismissals so global agents can be re-adopted
+          const watcher = getTranscriptFileWatcher('claude-code');
           for (const file of this.globalDismissedFiles) {
-            dismissedJsonlFiles.delete(file);
+            watcher?.dismissedFiles.delete(file);
           }
           this.globalDismissedFiles.clear();
         } else {
@@ -1175,24 +1032,15 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
               toRemove.push(id);
             }
           }
+          const watcher = getTranscriptFileWatcher('claude-code');
           for (const id of toRemove) {
             const agent = this.agents.get(id);
-            if (agent) {
-              dismissedJsonlFiles.set(agent.jsonlFile, Date.now());
-              this.globalDismissedFiles.add(agent.jsonlFile);
-              this.knownJsonlFiles.delete(agent.jsonlFile);
+            if (agent && agent.transcriptFile) {
+              watcher?.dismissedFiles.set(agent.transcriptFile, Date.now());
+              this.globalDismissedFiles.add(agent.transcriptFile);
+              this.knownJsonlFiles.delete(agent.transcriptFile);
             }
-            removeAgent(
-              id,
-              this.agents,
-              this.fileWatchers,
-              this.pollingTimers,
-              this.waitingTimers,
-              this.permissionTimers,
-              this.jsonlPollTimers,
-              this.persistAgents,
-            );
-            this.disposeOpenCodeActivitySource(id);
+            this.removeTrackedAgent(id);
             this.roomAwareWebview?.postMessage({ type: 'agentClosed', id });
           }
         }
@@ -1386,10 +1234,11 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
 
         if (this.hasTranscriptBackedAgents()) {
           const projectDir = getProjectDirPath();
+          const watcher = getTranscriptFileWatcher('claude-code');
           const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
           console.log('[Extension] workspaceRoot:', workspaceRoot);
           console.log('[Extension] projectDir:', projectDir);
-          ensureProjectScan(
+          watcher?.ensureProjectScan(
             projectDir,
             this.knownJsonlFiles,
             this.projectScanTimer,
@@ -1406,20 +1255,21 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
 
           // Start external session scanning (detects VS Code extension panel sessions)
           if (!this.externalScanTimer) {
-            this.externalScanTimer = startExternalSessionScanning(
-              projectDir,
-              this.knownJsonlFiles,
-              this.nextAgentId,
-              this.agents,
-              this.fileWatchers,
-              this.pollingTimers,
-              this.waitingTimers,
-              this.permissionTimers,
-              this.jsonlPollTimers,
-              this.roomAwareWebview,
-              this.persistAgents,
-              this.watchAllSessions,
-            );
+            this.externalScanTimer =
+              watcher?.startExternalSessionScanning(
+                projectDir,
+                this.knownJsonlFiles,
+                this.nextAgentId,
+                this.agents,
+                this.fileWatchers,
+                this.pollingTimers,
+                this.waitingTimers,
+                this.permissionTimers,
+                this.jsonlPollTimers,
+                this.roomAwareWebview,
+                this.persistAgents,
+                this.watchAllSessions,
+              ) ?? null;
 
             // In multi-root workspaces, also scan project dirs for all other folders
             // so agents running in any workspace folder are discovered
@@ -1430,7 +1280,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
                   console.log(
                     `[Pixel Agents] Registering additional project dir: ${folderProjectDir}`,
                   );
-                  ensureProjectScan(
+                  watcher?.ensureProjectScan(
                     folderProjectDir,
                     this.knownJsonlFiles,
                     this.projectScanTimer,
@@ -1450,17 +1300,13 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           }
         }
         if (!this.staleCheckTimer) {
-          this.staleCheckTimer = startStaleExternalAgentCheck(
-            this.agents,
-            this.knownJsonlFiles,
-            this.fileWatchers,
-            this.pollingTimers,
-            this.waitingTimers,
-            this.permissionTimers,
-            this.jsonlPollTimers,
-            this.roomAwareWebview,
-            this.persistAgents,
-          );
+          this.staleCheckTimer =
+            getTranscriptFileWatcher('claude-code')?.startStaleExternalAgentCheck(
+              this.agents,
+              this.knownJsonlFiles,
+              this.roomAwareWebview,
+              (id: number) => this.removeTrackedAgent(id),
+            ) ?? null;
         }
 
         // Load furniture assets BEFORE sending layout
@@ -1556,7 +1402,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           }
         })();
         sendExistingAgents(this.agents, this.context, this.webview);
-        await this.attachOpenCodeActivitySources();
+        await this.attachRuntimeActivitySources();
       } else if (message.type === 'collabCreateRoom') {
         await this.createCollabRoom();
       } else if (message.type === 'collabJoinRoom') {
@@ -1593,27 +1439,31 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
         for (const [, agent] of this.agents) {
           let jsonlExists = false;
           let fileSize = 0;
-          try {
-            const stat = fs.statSync(agent.jsonlFile);
-            jsonlExists = true;
-            fileSize = stat.size;
-          } catch {
-            /* file doesn't exist */
+          if (agent.transcriptFile) {
+            try {
+              const stat = fs.statSync(agent.transcriptFile);
+              jsonlExists = true;
+              fileSize = stat.size;
+            } catch {
+              /* file doesn't exist */
+            }
           }
-          const activitySource = this.openCodeActivitySources.get(agent.id);
+          const activityConnected =
+            this.getRuntimeActivityManager(agent.runtimeId)?.has(agent.id) ?? false;
+          const claude = agent.transcriptFile ? peekClaudeCodeTranscriptState(agent) : undefined;
           diagnostics.push({
             id: agent.id,
             projectDir: agent.projectDir,
             projectDirExists: fs.existsSync(agent.projectDir),
-            jsonlFile: agent.jsonlFile,
+            jsonlFile: agent.transcriptFile,
             jsonlExists,
             fileSize,
-            fileOffset: agent.fileOffset,
-            lastDataAt: agent.lastDataAt,
-            linesProcessed: agent.linesProcessed,
-            openCodeSessionId: agent.openCodeSessionId,
-            openCodeServerUrl: agent.openCodeServerUrl,
-            sseConnected: !!activitySource,
+            fileOffset: claude?.fileOffset,
+            lastDataAt: claude?.lastDataAt,
+            linesProcessed: claude?.linesProcessed,
+            runtimeSessionId: agent.runtimeSession?.id,
+            runtimeServerUrl: agent.runtimeSession?.serverUrl,
+            activityConnected,
             status: agent.status,
             statusDetail: agent.statusDetail,
           });
@@ -1709,19 +1559,14 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
           if (this.activeAgentId.current === id) {
             this.activeAgentId.current = null;
           }
-          // Dismiss JSONL so external scanner doesn't re-adopt it
-          dismissedJsonlFiles.set(agent.jsonlFile, Date.now());
-          removeAgent(
-            id,
-            this.agents,
-            this.fileWatchers,
-            this.pollingTimers,
-            this.waitingTimers,
-            this.permissionTimers,
-            this.jsonlPollTimers,
-            this.persistAgents,
-          );
-          this.disposeOpenCodeActivitySource(id);
+          // Dismiss transcript so external scanner doesn't re-adopt it
+          if (agent.transcriptFile) {
+            getTranscriptFileWatcher('claude-code')?.dismissedFiles.set(
+              agent.transcriptFile,
+              Date.now(),
+            );
+          }
+          this.removeTrackedAgent(id);
           this.roomAwareWebview?.postMessage({ type: 'agentClosed', id });
         }
       }
@@ -1942,17 +1787,7 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     this.layoutWatcher?.dispose();
     this.layoutWatcher = null;
     for (const id of [...this.agents.keys()]) {
-      removeAgent(
-        id,
-        this.agents,
-        this.fileWatchers,
-        this.pollingTimers,
-        this.waitingTimers,
-        this.permissionTimers,
-        this.jsonlPollTimers,
-        this.persistAgents,
-      );
-      this.disposeOpenCodeActivitySource(id);
+      this.removeTrackedAgent(id);
     }
     if (this.projectScanTimer.current) {
       clearInterval(this.projectScanTimer.current);
@@ -1968,6 +1803,10 @@ export class PixelAgentsViewProvider implements vscode.WebviewViewProvider {
     }
     this.speechBridgeRuntime?.dispose();
     this.speechBridgeRuntime = null;
+    for (const manager of this.runtimeActivityManagers.values()) {
+      manager.disposeAll();
+    }
+    this.runtimeActivityManagers.clear();
     void stopCallServer();
     void this.localCollabServer?.stop();
     this.localCollabServer = null;

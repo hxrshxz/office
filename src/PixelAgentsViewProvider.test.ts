@@ -7,7 +7,11 @@ import type {
   StartLocalCollabServerMessage,
   StopLocalCollabServerMessage,
 } from './collab/types.js';
-import type { AgentState, OpenCodeActivityTransport } from './types.js';
+import { OpenCodeActivityManager } from './runtimes/opencode/openCodeActivityManager.js';
+import type { OpenCodeActivityTransport } from './runtimes/opencode/openCodeActivityTransport.js';
+import { getRuntimeAdapterById } from './runtimes/registry/runtimeRegistry.js';
+import { deliverPromptToAgent } from './runtimes/shared/promptDelivery.js';
+import type { AgentState } from './types.js';
 
 type Message = { type: string; [key: string]: unknown };
 
@@ -147,11 +151,11 @@ function createAgent(id: number): AgentState {
     terminalRef: undefined,
     isExternal: false,
     projectDir: '/tmp/project',
-    jsonlFile: '/tmp/project/session.jsonl',
-    openCodeSessionId: 'session-1',
-    openCodeServerUrl: 'http://127.0.0.1:4096',
-    fileOffset: 0,
-    lineBuffer: '',
+    transcriptFile: '/tmp/project/session.jsonl',
+    runtimeSession: {
+      id: 'session-1',
+      serverUrl: 'http://127.0.0.1:4096',
+    },
     activeToolIds: new Set(),
     activeToolStatuses: new Map(),
     activeToolNames: new Map(),
@@ -163,10 +167,6 @@ function createAgent(id: number): AgentState {
     statusDetail: undefined,
     isWaiting: false,
     permissionSent: false,
-    hadToolsInTurn: false,
-    lastDataAt: 0,
-    linesProcessed: 0,
-    seenUnknownRecordTypes: new Set(),
     folderName: undefined,
   };
 }
@@ -174,7 +174,20 @@ function createAgent(id: number): AgentState {
 function createPresenceFirstOpenCodeAgent(id: number): AgentState {
   return {
     ...createAgent(id),
-    jsonlFile: '',
+    transcriptFile: undefined,
+  };
+}
+
+function overrideOpenCodeActivityManager(activityTransport: OpenCodeActivityTransport): () => void {
+  const runtimeAdapter = getRuntimeAdapterById('opencode');
+  const originalCreateActivityManager = runtimeAdapter.createActivityManager;
+  runtimeAdapter.createActivityManager = ({ onEvent }) =>
+    new OpenCodeActivityManager({
+      getTransport: () => activityTransport,
+      onEvent,
+    });
+  return () => {
+    runtimeAdapter.createActivityManager = originalCreateActivityManager;
   };
 }
 
@@ -190,6 +203,8 @@ async function run(name: string, fn: () => Promise<void>): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  assert.equal(getRuntimeAdapterById('claude-code').supportsWatchAllSessions, true);
+  assert.equal(typeof deliverPromptToAgent, 'function');
   const moduleWithLoad = Module as ModuleWithLoad;
   const originalLoad = moduleWithLoad._load;
   const originalFetch = globalThis.fetch;
@@ -707,13 +722,28 @@ async function main(): Promise<void> {
       };
     }
 
-    if (request === './fileWatcher.js') {
+    if (request === './runtimes/claudeCode/fileWatcher.js') {
       return {
         dismissedJsonlFiles: new Map<string, number>(),
         ensureProjectScan: () => {},
         isTrackedProjectDir: () => false,
         startExternalSessionScanning: () => null,
         startStaleExternalAgentCheck: () => null,
+      };
+    }
+
+    if (request === '../claudeCode/transcriptWatcher.js') {
+      return {
+        claudeCodeTranscriptWatcher: {
+          dismissedFiles: new Map<string, number>(),
+          startFileWatching: () => {},
+          readNewLines: () => {},
+          ensureProjectScan: () => {},
+          startExternalSessionScanning: () => null,
+          startStaleExternalAgentCheck: () => null,
+          isTrackedProjectDir: () => false,
+          reassignAgentToFile: () => {},
+        },
       };
     }
 
@@ -725,7 +755,7 @@ async function main(): Promise<void> {
       };
     }
 
-    if (request === './promptDelivery.js') {
+    if (request === './runtimes/shared/promptDelivery.js') {
       return {
         async deliverPromptToAgent(
           agent: AgentState,
@@ -737,8 +767,8 @@ async function main(): Promise<void> {
             hasTerminal: !!agent.terminalRef,
             prompt,
             source,
-            sessionId: agent.openCodeSessionId,
-            serverUrl: agent.openCodeServerUrl,
+            sessionId: agent.runtimeSession?.id,
+            serverUrl: agent.runtimeSession?.serverUrl,
           });
 
           if (agent.terminalRef) {
@@ -750,7 +780,7 @@ async function main(): Promise<void> {
           }
 
           const response = await fetch(
-            `${agent.openCodeServerUrl}/session/${agent.openCodeSessionId}/message`,
+            `${agent.runtimeSession?.serverUrl}/session/${agent.runtimeSession?.id}/message`,
             {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
@@ -770,7 +800,6 @@ async function main(): Promise<void> {
 
   try {
     const { PixelAgentsViewProvider } = await import('./PixelAgentsViewProvider.js');
-    moduleWithLoad._load = originalLoad;
 
     await run('waits for async restore before sending existing agents', async () => {
       restoreAgentFactory = createAgent;
@@ -2885,15 +2914,6 @@ async function main(): Promise<void> {
         existingAgentSnapshots.push([...agents.keys()].sort((a, b) => a - b));
       };
 
-      const { webview } = createWebview();
-      const provider = new PixelAgentsViewProvider({
-        extensionUri: { fsPath: tempExtensionDir },
-        extension: { packageJSON: { version: '1.0.0' } },
-        globalState: createMemento(),
-        workspaceState: createMemento(),
-      } as ExtensionContextStub as unknown as ConstructorParameters<
-        typeof PixelAgentsViewProvider
-      >[0]);
       const activityTransport: OpenCodeActivityTransport = {
         async subscribe(serverUrl, sessionId) {
           openCodeSubscribeCalls.push({ serverUrl, sessionId });
@@ -2901,29 +2921,99 @@ async function main(): Promise<void> {
           return { dispose() {} };
         },
       };
-      (
-        provider as unknown as { getOpenCodeActivityTransport(): OpenCodeActivityTransport | null }
-      ).getOpenCodeActivityTransport = () => activityTransport;
-
-      provider.resolveWebviewView({ webview } as any);
-
-      await provider.createOpenCodeAgent('/tmp/command-path');
-
-      assert.deepEqual(launchNewTerminalCalls, []);
-      assert.deepEqual(launchRuntimeTerminalCalls, [
-        {
-          runtimeId: 'opencode',
-          folderPath: '/tmp/command-path',
-          bypassPermissions: false,
+      const originalCreateActivityManager = getRuntimeAdapterById('opencode').createActivityManager;
+      getRuntimeAdapterById('opencode').createActivityManager = () => ({
+        has: () => false,
+        async attach(agent) {
+          if (agent.runtimeSession?.serverUrl && agent.runtimeSession.id) {
+            await activityTransport.subscribe(
+              agent.runtimeSession.serverUrl,
+              agent.runtimeSession.id,
+              agent.projectDir,
+              () => {},
+            );
+          }
         },
-      ]);
-      assert.deepEqual(openCodeSubscribeCalls, [
-        {
-          serverUrl: 'http://127.0.0.1:4096',
-          sessionId: 'session-1',
+        async attachAll(agents) {
+          await Promise.all([...agents].map((agent) => this.attach(agent)));
         },
-      ]);
-      assert.equal(subscribeBeforeLaunchResolved, true);
+        dispose() {},
+        disposeAll() {},
+      });
+
+      try {
+        const { webview, emit } = createWebview();
+        const provider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+
+        provider.resolveWebviewView({ webview } as any);
+
+        await provider.createOpenCodeAgent('/tmp/command-path');
+
+        assert.deepEqual(launchNewTerminalCalls, []);
+        assert.deepEqual(launchRuntimeTerminalCalls, [
+          {
+            runtimeId: 'opencode',
+            folderPath: '/tmp/command-path',
+            bypassPermissions: false,
+          },
+        ]);
+        assert.deepEqual(openCodeSubscribeCalls, [
+          {
+            serverUrl: 'http://127.0.0.1:4096',
+            sessionId: 'session-1',
+          },
+        ]);
+        assert.equal(subscribeBeforeLaunchResolved, true);
+      } finally {
+        getRuntimeAdapterById('opencode').createActivityManager = originalCreateActivityManager;
+      }
+    });
+
+    await run('disposes runtime activity before removing a tracked agent', async () => {
+      const steps: string[] = [];
+      const originalCreateActivityManager = getRuntimeAdapterById('opencode').createActivityManager;
+      getRuntimeAdapterById('opencode').createActivityManager = () => ({
+        has: () => false,
+        async attach() {},
+        async attachAll() {},
+        dispose(agentId: number) {
+          steps.push(`disposeActivity:${agentId}`);
+        },
+        disposeAll() {},
+      });
+
+      try {
+        const { webview, emit } = createWebview();
+        const provider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
+
+        provider.resolveWebviewView({ webview } as any);
+        const agent = createPresenceFirstOpenCodeAgent(88);
+        provider.agents.set(88, agent);
+
+        const removeTrackedAgent = (
+          provider as unknown as { removeTrackedAgent(agentId: number): void }
+        ).removeTrackedAgent.bind(provider);
+        removeTrackedAgent(88);
+
+        assert.deepEqual(steps, ['disposeActivity:88']);
+        provider.dispose();
+      } finally {
+        getRuntimeAdapterById('opencode').createActivityManager = originalCreateActivityManager;
+      }
     });
 
     await run('retries initial OpenCode activity attach failures for restored agents', async () => {
@@ -2944,38 +3034,41 @@ async function main(): Promise<void> {
         },
       };
 
-      const { webview, emit } = createWebview();
-      const provider = new PixelAgentsViewProvider({
-        extensionUri: { fsPath: tempExtensionDir },
-        extension: { packageJSON: { version: '1.0.0' } },
-        globalState: createMemento(),
-        workspaceState: createMemento(),
-      } as ExtensionContextStub as unknown as ConstructorParameters<
-        typeof PixelAgentsViewProvider
-      >[0]);
-      (
-        provider as unknown as { getOpenCodeActivityTransport(): OpenCodeActivityTransport | null }
-      ).getOpenCodeActivityTransport = () => activityTransport;
+      const restoreCreateActivityManager = overrideOpenCodeActivityManager(activityTransport);
 
-      provider.resolveWebviewView({ webview } as any);
+      try {
+        const { webview, emit } = createWebview();
+        const provider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
 
-      const readyPromise = emit({ type: 'webviewReady' });
-      await Promise.resolve();
+        provider.resolveWebviewView({ webview } as any);
 
-      const restore = releaseRestore as (() => void) | null;
-      assert.ok(restore, 'restore resolver should be captured');
-      restore();
-      await readyPromise;
+        const readyPromise = emit({ type: 'webviewReady' });
+        await Promise.resolve();
 
-      assert.equal(attempts, 1);
+        const restore = releaseRestore as (() => void) | null;
+        assert.ok(restore, 'restore resolver should be captured');
+        restore();
+        await readyPromise;
 
-      for (let i = 0; i < 5 && attempts < 2; i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        assert.equal(attempts, 1);
+
+        for (let i = 0; i < 5 && attempts < 2; i += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+
+        assert.equal(attempts, 2);
+
+        provider.dispose();
+      } finally {
+        restoreCreateActivityManager();
       }
-
-      assert.equal(attempts, 2);
-
-      provider.dispose();
     });
 
     await run(
@@ -2998,71 +3091,58 @@ async function main(): Promise<void> {
           },
         };
 
-        const { webview, emit } = createWebview();
-        const provider = new PixelAgentsViewProvider({
-          extensionUri: { fsPath: tempExtensionDir },
-          extension: { packageJSON: { version: '1.0.0' } },
-          globalState: createMemento(),
-          workspaceState: createMemento(),
-        } as ExtensionContextStub as unknown as ConstructorParameters<
-          typeof PixelAgentsViewProvider
-        >[0]);
-        (
-          provider as unknown as {
-            getOpenCodeActivityTransport(): OpenCodeActivityTransport | null;
+        const restoreCreateActivityManager = overrideOpenCodeActivityManager(activityTransport);
+
+        try {
+          const { webview, emit } = createWebview();
+          const provider = new PixelAgentsViewProvider({
+            extensionUri: { fsPath: tempExtensionDir },
+            extension: { packageJSON: { version: '1.0.0' } },
+            globalState: createMemento(),
+            workspaceState: createMemento(),
+          } as ExtensionContextStub as unknown as ConstructorParameters<
+            typeof PixelAgentsViewProvider
+          >[0]);
+
+          provider.resolveWebviewView({ webview } as any);
+
+          const readyPromise = emit({ type: 'webviewReady' });
+          await Promise.resolve();
+
+          const restore = releaseRestore as (() => void) | null;
+          assert.ok(restore, 'restore resolver should be captured');
+          restore();
+          await readyPromise;
+          await Promise.resolve();
+          await Promise.resolve();
+
+          assert.equal(attempts, 1);
+
+          for (let i = 0; i < 10 && attempts < 3; i += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
           }
-        ).getOpenCodeActivityTransport = () => activityTransport;
 
-        provider.resolveWebviewView({ webview } as any);
+          assert.equal(attempts, 3);
+          assert.equal(provider.agents.get(7)?.status, 'active');
+          assert.equal(provider.agents.get(7)?.statusDetail, undefined);
+          assert.equal(
+            webview.postedMessages.some(
+              (message) =>
+                message.type === 'agentStatus' && message.id === 7 && message.status === 'error',
+            ),
+            false,
+          );
 
-        const readyPromise = emit({ type: 'webviewReady' });
-        await Promise.resolve();
-
-        const restore = releaseRestore as (() => void) | null;
-        assert.ok(restore, 'restore resolver should be captured');
-        restore();
-        await readyPromise;
-        await Promise.resolve();
-        await Promise.resolve();
-
-        assert.equal(attempts, 1);
-
-        for (let i = 0; i < 10 && attempts < 3; i += 1) {
-          await new Promise((resolve) => setTimeout(resolve, 100));
+          provider.dispose();
+        } finally {
+          restoreCreateActivityManager();
         }
-
-        assert.equal(attempts, 3);
-        assert.equal(provider.agents.get(7)?.status, 'active');
-        assert.equal(provider.agents.get(7)?.statusDetail, undefined);
-        assert.equal(
-          webview.postedMessages.some(
-            (message) =>
-              message.type === 'agentStatus' && message.id === 7 && message.status === 'error',
-          ),
-          false,
-        );
-
-        provider.dispose();
       },
     );
 
     await run(
       'retries a later attach after an initial source dies for the same agent',
       async () => {
-        const { webview } = createWebview();
-        const provider = new PixelAgentsViewProvider({
-          extensionUri: { fsPath: tempExtensionDir },
-          extension: { packageJSON: { version: '1.0.0' } },
-          globalState: createMemento(),
-          workspaceState: createMemento(),
-        } as ExtensionContextStub as unknown as ConstructorParameters<
-          typeof PixelAgentsViewProvider
-        >[0]);
-        provider.resolveWebviewView({ webview } as any);
-
-        const agent = createAgent(21);
-        provider.agents.set(agent.id, agent);
-
         let attempts = 0;
         const activityTransport: OpenCodeActivityTransport = {
           async subscribe() {
@@ -3073,47 +3153,47 @@ async function main(): Promise<void> {
             return { dispose() {} };
           },
         };
-        (
-          provider as unknown as {
-            getOpenCodeActivityTransport(): OpenCodeActivityTransport | null;
-          }
-        ).getOpenCodeActivityTransport = () => activityTransport;
 
-        const attachOpenCodeActivitySource = (
-          provider as unknown as {
-            attachOpenCodeActivitySource(agentState: AgentState): Promise<void>;
-          }
-        ).attachOpenCodeActivitySource.bind(provider);
+        const restoreCreateActivityManager = overrideOpenCodeActivityManager(activityTransport);
 
-        await attachOpenCodeActivitySource(agent);
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        await attachOpenCodeActivitySource(agent);
+        try {
+          const { webview } = createWebview();
+          const provider = new PixelAgentsViewProvider({
+            extensionUri: { fsPath: tempExtensionDir },
+            extension: { packageJSON: { version: '1.0.0' } },
+            globalState: createMemento(),
+            workspaceState: createMemento(),
+          } as ExtensionContextStub as unknown as ConstructorParameters<
+            typeof PixelAgentsViewProvider
+          >[0]);
+          provider.resolveWebviewView({ webview } as any);
 
-        assert.equal(attempts, 3);
+          const agent = createAgent(21);
+          provider.agents.set(agent.id, agent);
 
-        provider.dispose();
+          const attachRuntimeActivitySource = (
+            provider as unknown as {
+              attachRuntimeActivitySource(agentState: AgentState): Promise<void>;
+            }
+          ).attachRuntimeActivitySource.bind(provider);
+
+          await attachRuntimeActivitySource(agent);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          await attachRuntimeActivitySource(agent);
+
+          assert.equal(attempts, 3);
+
+          provider.dispose();
+        } finally {
+          restoreCreateActivityManager();
+        }
       },
     );
 
     await run(
       'reattaches automatically after terminal failure so later activity can still attach',
       async () => {
-        const { webview } = createWebview();
-        const provider = new PixelAgentsViewProvider({
-          extensionUri: { fsPath: tempExtensionDir },
-          extension: { packageJSON: { version: '1.0.0' } },
-          globalState: createMemento(),
-          workspaceState: createMemento(),
-        } as ExtensionContextStub as unknown as ConstructorParameters<
-          typeof PixelAgentsViewProvider
-        >[0]);
-        provider.resolveWebviewView({ webview } as any);
-
-        const agent = createAgent(22);
-        agent.terminalRef = { name: 'OpenCode #22' } as AgentState['terminalRef'];
-        provider.agents.set(agent.id, agent);
-
         let attempts = 0;
         let emitActiveEvent: ((event: unknown) => void) | undefined;
         const activityTransport: OpenCodeActivityTransport = {
@@ -3126,56 +3206,58 @@ async function main(): Promise<void> {
             return { dispose() {} };
           },
         };
-        (
-          provider as unknown as {
-            getOpenCodeActivityTransport(): OpenCodeActivityTransport | null;
-          }
-        ).getOpenCodeActivityTransport = () => activityTransport;
 
-        const attachOpenCodeActivitySource = (
-          provider as unknown as {
-            attachOpenCodeActivitySource(agentState: AgentState): Promise<void>;
-          }
-        ).attachOpenCodeActivitySource.bind(provider);
+        const restoreCreateActivityManager = overrideOpenCodeActivityManager(activityTransport);
 
-        await attachOpenCodeActivitySource(agent);
-        for (let i = 0; i < 10 && attempts < 4; i += 1) {
-          await new Promise((resolve) => setTimeout(resolve, 100));
+        try {
+          const { webview } = createWebview();
+          const provider = new PixelAgentsViewProvider({
+            extensionUri: { fsPath: tempExtensionDir },
+            extension: { packageJSON: { version: '1.0.0' } },
+            globalState: createMemento(),
+            workspaceState: createMemento(),
+          } as ExtensionContextStub as unknown as ConstructorParameters<
+            typeof PixelAgentsViewProvider
+          >[0]);
+          provider.resolveWebviewView({ webview } as any);
+
+          const agent = createAgent(22);
+          agent.terminalRef = { name: 'OpenCode #22' } as AgentState['terminalRef'];
+          provider.agents.set(agent.id, agent);
+
+          const attachRuntimeActivitySource = (
+            provider as unknown as {
+              attachRuntimeActivitySource(agentState: AgentState): Promise<void>;
+            }
+          ).attachRuntimeActivitySource.bind(provider);
+
+          await attachRuntimeActivitySource(agent);
+          for (let i = 0; i < 10 && attempts < 4; i += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+
+          assert.equal(attempts, 4);
+          assert.ok(emitActiveEvent, 'expected provider to retry with a fresh source');
+
+          emitActiveEvent?.({ type: 'session.waiting' });
+
+          assert.ok(
+            webview.postedMessages.some(
+              (message) =>
+                message.type === 'agentStatus' && message.id === 22 && message.status === 'waiting',
+            ),
+          );
+
+          provider.dispose();
+        } finally {
+          restoreCreateActivityManager();
         }
-
-        assert.equal(attempts, 4);
-        assert.ok(emitActiveEvent, 'expected provider to retry with a fresh source');
-
-        emitActiveEvent?.({ type: 'session.waiting' });
-
-        assert.ok(
-          webview.postedMessages.some(
-            (message) =>
-              message.type === 'agentStatus' && message.id === 22 && message.status === 'waiting',
-          ),
-        );
-
-        provider.dispose();
       },
     );
 
     await run(
       'does not keep retrying forever after a restored no-terminal OpenCode session is proven dead',
       async () => {
-        const { webview } = createWebview();
-        const provider = new PixelAgentsViewProvider({
-          extensionUri: { fsPath: tempExtensionDir },
-          extension: { packageJSON: { version: '1.0.0' } },
-          globalState: createMemento(),
-          workspaceState: createMemento(),
-        } as ExtensionContextStub as unknown as ConstructorParameters<
-          typeof PixelAgentsViewProvider
-        >[0]);
-        provider.resolveWebviewView({ webview } as any);
-
-        const agent = createPresenceFirstOpenCodeAgent(23);
-        provider.agents.set(agent.id, agent);
-
         let attempts = 0;
         const activityTransport: OpenCodeActivityTransport = {
           async subscribe() {
@@ -3183,32 +3265,47 @@ async function main(): Promise<void> {
             return null;
           },
         };
-        (
-          provider as unknown as {
-            getOpenCodeActivityTransport(): OpenCodeActivityTransport | null;
+
+        const restoreCreateActivityManager = overrideOpenCodeActivityManager(activityTransport);
+
+        try {
+          const { webview } = createWebview();
+          const provider = new PixelAgentsViewProvider({
+            extensionUri: { fsPath: tempExtensionDir },
+            extension: { packageJSON: { version: '1.0.0' } },
+            globalState: createMemento(),
+            workspaceState: createMemento(),
+          } as ExtensionContextStub as unknown as ConstructorParameters<
+            typeof PixelAgentsViewProvider
+          >[0]);
+          provider.resolveWebviewView({ webview } as any);
+
+          const agent = createPresenceFirstOpenCodeAgent(23);
+          provider.agents.set(agent.id, agent);
+
+          const attachRuntimeActivitySource = (
+            provider as unknown as {
+              attachRuntimeActivitySource(agentState: AgentState): Promise<void>;
+            }
+          ).attachRuntimeActivitySource.bind(provider);
+
+          await attachRuntimeActivitySource(agent);
+
+          for (let i = 0; i < 10 && attempts < 3; i += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
           }
-        ).getOpenCodeActivityTransport = () => activityTransport;
 
-        const attachOpenCodeActivitySource = (
-          provider as unknown as {
-            attachOpenCodeActivitySource(agentState: AgentState): Promise<void>;
-          }
-        ).attachOpenCodeActivitySource.bind(provider);
+          assert.equal(attempts, 3);
+          assert.equal(provider.agents.get(23)?.status, 'error');
 
-        await attachOpenCodeActivitySource(agent);
+          await new Promise((resolve) => setTimeout(resolve, 200));
 
-        for (let i = 0; i < 10 && attempts < 3; i += 1) {
-          await new Promise((resolve) => setTimeout(resolve, 100));
+          assert.equal(attempts, 3);
+
+          provider.dispose();
+        } finally {
+          restoreCreateActivityManager();
         }
-
-        assert.equal(attempts, 3);
-        assert.equal(provider.agents.get(23)?.status, 'error');
-
-        await new Promise((resolve) => setTimeout(resolve, 200));
-
-        assert.equal(attempts, 3);
-
-        provider.dispose();
       },
     );
 
@@ -3678,15 +3775,6 @@ async function main(): Promise<void> {
         existingAgentSnapshots.push([...agents.keys()].sort((a, b) => a - b));
       };
 
-      const { webview, emit } = createWebview();
-      const provider = new PixelAgentsViewProvider({
-        extensionUri: { fsPath: tempExtensionDir },
-        extension: { packageJSON: { version: '1.0.0' } },
-        globalState: createMemento(),
-        workspaceState: createMemento(),
-      } as ExtensionContextStub as unknown as ConstructorParameters<
-        typeof PixelAgentsViewProvider
-      >[0]);
       let subscribeCalls = 0;
       const activityTransport: OpenCodeActivityTransport = {
         async subscribe(_serverUrl, _sessionId, _projectDir, onEvent) {
@@ -3695,28 +3783,41 @@ async function main(): Promise<void> {
           return { dispose() {} };
         },
       };
-      (
-        provider as unknown as { getOpenCodeActivityTransport(): OpenCodeActivityTransport | null }
-      ).getOpenCodeActivityTransport = () => activityTransport;
 
-      provider.resolveWebviewView({ webview } as any);
+      const restoreCreateActivityManager = overrideOpenCodeActivityManager(activityTransport);
 
-      const readyPromise = emit({ type: 'webviewReady' });
-      await Promise.resolve();
+      try {
+        const { webview, emit } = createWebview();
+        const provider = new PixelAgentsViewProvider({
+          extensionUri: { fsPath: tempExtensionDir },
+          extension: { packageJSON: { version: '1.0.0' } },
+          globalState: createMemento(),
+          workspaceState: createMemento(),
+        } as ExtensionContextStub as unknown as ConstructorParameters<
+          typeof PixelAgentsViewProvider
+        >[0]);
 
-      const restore = releaseRestore as (() => void) | null;
-      assert.ok(restore, 'restore resolver should be captured');
-      restore();
-      await readyPromise;
-      await Promise.resolve();
-      await Promise.resolve();
+        provider.resolveWebviewView({ webview } as any);
 
-      assert.equal(subscribeCalls, 1);
-      assert.equal(provider.agents.get(7)?.status, 'error');
-      assert.equal(provider.agents.get(7)?.statusDetail, 'transport failed');
-      assert.equal(provider.agents.get(7)?.isWaiting, false);
+        const readyPromise = emit({ type: 'webviewReady' });
+        await Promise.resolve();
 
-      provider.dispose();
+        const restore = releaseRestore as (() => void) | null;
+        assert.ok(restore, 'restore resolver should be captured');
+        restore();
+        await readyPromise;
+        await Promise.resolve();
+        await Promise.resolve();
+
+        assert.equal(subscribeCalls, 1);
+        assert.equal(provider.agents.get(7)?.status, 'error');
+        assert.equal(provider.agents.get(7)?.statusDetail, 'transport failed');
+        assert.equal(provider.agents.get(7)?.isWaiting, false);
+
+        provider.dispose();
+      } finally {
+        restoreCreateActivityManager();
+      }
     });
 
     await run(
@@ -3745,26 +3846,27 @@ async function main(): Promise<void> {
             return { dispose() {} };
           },
         };
-        (
-          provider as unknown as {
-            getOpenCodeActivityTransport(): OpenCodeActivityTransport | null;
-          }
-        ).getOpenCodeActivityTransport = () => activityTransport;
 
-        provider.resolveWebviewView({ webview } as any);
+        const restoreCreateActivityManager = overrideOpenCodeActivityManager(activityTransport);
 
-        const readyPromise = emit({ type: 'webviewReady' });
-        await Promise.resolve();
+        try {
+          provider.resolveWebviewView({ webview } as any);
 
-        const restore = releaseRestore as (() => void) | null;
-        assert.ok(restore, 'restore resolver should be captured');
-        restore();
-        await readyPromise;
+          const readyPromise = emit({ type: 'webviewReady' });
+          await Promise.resolve();
 
-        assert.equal(existingAgentsSent, true);
-        assert.deepEqual(existingAgentSnapshots, [[7]]);
+          const restore = releaseRestore as (() => void) | null;
+          assert.ok(restore, 'restore resolver should be captured');
+          restore();
+          await readyPromise;
 
-        provider.dispose();
+          assert.equal(existingAgentsSent, true);
+          assert.deepEqual(existingAgentSnapshots, [[7]]);
+
+          provider.dispose();
+        } finally {
+          restoreCreateActivityManager();
+        }
       },
     );
 
@@ -3797,9 +3899,9 @@ async function main(): Promise<void> {
             fileOffset: 0,
             lastDataAt: 0,
             linesProcessed: 0,
-            openCodeSessionId: 'session-1',
-            openCodeServerUrl: 'http://127.0.0.1:4096',
-            sseConnected: false,
+            runtimeSessionId: 'session-1',
+            runtimeServerUrl: 'http://127.0.0.1:4096',
+            activityConnected: false,
             status: 'active',
             statusDetail: undefined,
           },
