@@ -24,6 +24,8 @@ playwright-report/
 # Build artifacts
 *.vsix
 *.map
+src/**/*.js
+shared/assets/*.js
 
 # Environment files
 .env*

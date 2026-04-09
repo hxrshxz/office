@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 
-import type { OpenCodeOfficeEvent } from './openCodeActivitySource.js';
-import { OpenCodeActivitySource } from './openCodeActivitySource.js';
-import type { OpenCodeActivityTransport } from './types.js';
+import { OpenCodeActivitySource as OpenCodeActivitySourceFromShim } from './openCodeActivitySource.js';
+import { isOfficeEventMessage } from './runtimes/normalized/officeEvents.js';
+import type { OpenCodeOfficeEvent } from './runtimes/opencode/openCodeActivitySource.js';
+import { OpenCodeActivitySource } from './runtimes/opencode/openCodeActivitySource.js';
+import type { OpenCodeActivityTransport } from './runtimes/opencode/openCodeActivityTransport.js';
 
 type TransportSubscriptionStub = {
   emit(event: unknown): void;
@@ -81,6 +83,34 @@ async function run(name: string, fn: () => Promise<void>): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  assert.equal(typeof OpenCodeActivitySource, 'function');
+  assert.equal(OpenCodeActivitySourceFromShim, OpenCodeActivitySource);
+  assert.equal(
+    isOfficeEventMessage({
+      type: 'agentToolStart',
+      id: 7,
+      toolId: 'call-read-1',
+      status: 'pending',
+    }),
+    true,
+  );
+  assert.deepEqual(
+    {
+      type: 'agentToolStart',
+      id: 7,
+      toolId: 'call-read-1',
+      status: 'pending',
+      toolName: 'read',
+    },
+    {
+      type: 'agentToolStart',
+      id: 7,
+      toolId: 'call-read-1',
+      status: 'pending',
+      toolName: 'read',
+    },
+  );
+
   await run('normalizes tool lifecycle events from message.part.updated payloads', async () => {
     const emitted: OpenCodeOfficeEvent[] = [];
     const { transport, subscription } = createTransportStub();

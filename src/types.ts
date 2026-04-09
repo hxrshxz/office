@@ -13,25 +13,30 @@ export interface AgentState {
   /** Whether this agent was detected from an external source (VS Code extension panel, etc.) */
   isExternal: boolean;
   projectDir: string;
-  jsonlFile: string;
-  openCodeSessionId?: string;
-  openCodeServerUrl?: string;
-  fileOffset: number;
-  lineBuffer: string;
+  /** Transcript file path — undefined for non-transcript runtimes (e.g. OpenCode). */
+  transcriptFile?: string;
+  runtimeSession?: RuntimeSessionState;
+  claudeCode?: ClaudeCodeTranscriptState;
   activeToolIds: Set<string>;
   activeToolStatuses: Map<string, string>;
   activeToolNames: Map<string, string>;
   activeSubagentToolIds: Map<string, Set<string>>; // parentToolId → active sub-tool IDs
   activeSubagentToolNames: Map<string, Map<string, string>>; // parentToolId → (subToolId → toolName)
   activeSubagentTaskLabels: Map<string, string>; // parentToolId → sub-agent label for replay
-  backgroundAgentToolIds: Set<string>; // tool IDs for run_in_background Agent calls (stay alive until queue-operation)
+  /** Tool IDs for run_in_background Agent calls (stay alive until queue-operation) */
+  backgroundAgentToolIds: Set<string>;
   status: AgentStatusValue;
   statusDetail?: string;
   isWaiting: boolean;
   permissionSent: boolean;
-  hadToolsInTurn: boolean;
   /** Workspace folder name (only set for multi-root workspaces) */
   folderName?: string;
+}
+
+export interface ClaudeCodeTranscriptState {
+  fileOffset: number;
+  lineBuffer: string;
+  hadToolsInTurn: boolean;
   /** Timestamp of last JSONL data received (ms since epoch) */
   lastDataAt: number;
   /** Total JSONL lines processed for this agent */
@@ -144,19 +149,9 @@ export type OfficeEvent =
   | AgentIdleEvent
   | LiveKitCallReadinessEvent;
 
-export interface OpenCodeActivitySubscription {
-  dispose(): void;
-}
-
-export interface OpenCodeActivityTransport {
-  subscribe(
-    serverUrl: string,
-    sessionId: string,
-    projectDir: string,
-    onEvent: (event: unknown) => void,
-    onError?: (error?: Error) => void,
-    onComplete?: () => void,
-  ): Promise<OpenCodeActivitySubscription | null>;
+export interface RuntimeSessionState {
+  id: string;
+  serverUrl?: string;
 }
 
 export interface SettingsLoadedMessage {
@@ -229,8 +224,12 @@ export interface PersistedAgent {
   terminalName: string;
   /** Whether this agent was detected from an external source */
   isExternal?: boolean;
-  jsonlFile: string;
+  /** Transcript file path — undefined for non-transcript runtimes. */
+  transcriptFile?: string;
+  /** @deprecated Legacy field — read during deserialization for backward compat. */
+  jsonlFile?: string;
   projectDir: string;
+  runtimeSession?: RuntimeSessionState;
   openCodeSessionId?: string;
   openCodeServerUrl?: string;
   /** Workspace folder name (only set for multi-root workspaces) */

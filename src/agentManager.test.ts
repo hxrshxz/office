@@ -3,7 +3,7 @@ import Module from 'node:module';
 
 import type * as vscode from 'vscode';
 
-import type { RuntimeAdapter } from './runtimeAdapter.js';
+import type { RuntimeAdapter } from './runtimes/contracts/runtimeAdapter.js';
 import type { AgentState, PersistedAgent } from './types.js';
 
 type CreateTerminalOptions = {
@@ -106,21 +106,16 @@ const openCodeRuntimeAdapterStub: RuntimeAdapter = {
   id: 'opencode',
   displayName: 'OpenCode',
   terminalNamePrefix: 'OpenCode',
-  transcriptFileExtension: '',
+  supportsWatchAllSessions: false,
+  promptTransport: 'api',
+  restoreSessionFailureDetail: 'OpenCode session could not be reattached',
+  keepsTerminalSessionWithoutTranscript: true,
+  restoreTerminalSessionBySendingCommand: false,
   getProjectDir(cwd: string): string {
     return cwd;
   },
-  getTranscriptFile(): string {
-    return '';
-  },
   buildLaunchCommand(sessionId: string): string {
     return `opencode --session ${sessionId}`;
-  },
-  getGlobalProjectsRoot(): string {
-    return '';
-  },
-  resolveExistingProjectDir(projectDir: string): string {
-    return projectDir;
   },
   async launchSession(cwd: string, sessionId: string, options) {
     return await launchSessionImpl(cwd, sessionId, options);
@@ -134,21 +129,26 @@ const claudeRuntimeAdapterStub: RuntimeAdapter = {
   id: 'claude-code',
   displayName: 'Claude Code',
   terminalNamePrefix: 'Claude Code',
-  transcriptFileExtension: '.jsonl',
+  supportsWatchAllSessions: true,
+  promptTransport: 'terminal',
+  restoreTerminalSessionBySendingCommand: true,
+  transcript: {
+    fileExtension: '.jsonl',
+    getTranscriptFile(projectDir: string, sessionId: string): string {
+      return `${projectDir}/${sessionId}.jsonl`;
+    },
+    getGlobalProjectsRoot(): string {
+      return '';
+    },
+    resolveExistingProjectDir(projectDir: string): string {
+      return projectDir;
+    },
+  },
   getProjectDir(cwd: string): string {
     return cwd;
   },
-  getTranscriptFile(projectDir: string, sessionId: string): string {
-    return `${projectDir}/${sessionId}.jsonl`;
-  },
   buildLaunchCommand(sessionId: string): string {
     return `claude --session-id ${sessionId}`;
-  },
-  getGlobalProjectsRoot(): string {
-    return '';
-  },
-  resolveExistingProjectDir(projectDir: string): string {
-    return projectDir;
   },
 };
 
@@ -187,7 +187,7 @@ moduleWithLoad._load = function patchedLoad(request, parent, isMain) {
   if (request === 'vscode') {
     return vscodeStub;
   }
-  if (request === './runtimeAdapter.js') {
+  if (request === './runtimes/registry/runtimeRegistry.js') {
     return runtimeAdapterStubModule;
   }
   return originalLoad.call(this, request, parent, isMain);
@@ -215,6 +215,20 @@ function createLaunchState() {
     getPersistCalls() {
       return persistCalls;
     },
+  };
+}
+
+function createClaudeTranscriptState(
+  overrides?: Partial<AgentState['claudeCode']>,
+): NonNullable<AgentState['claudeCode']> {
+  return {
+    fileOffset: 0,
+    lineBuffer: '',
+    hadToolsInTurn: false,
+    lastDataAt: 0,
+    linesProcessed: 0,
+    seenUnknownRecordTypes: new Set(),
+    ...overrides,
   };
 }
 
@@ -258,10 +272,43 @@ function createPersistedOpenCodeAgent(
     id,
     runtimeId: 'opencode',
     terminalName,
-    jsonlFile: '',
+    projectDir: '/tmp/project',
+    runtimeSession: {
+      id: sessionId,
+      serverUrl: 'http://127.0.0.1:4096',
+    },
+  };
+}
+
+function createLegacyPersistedOpenCodeAgent(
+  id: number,
+  terminalName: string,
+  sessionId = 'session-123',
+): PersistedAgent & { openCodeSessionId: string; openCodeServerUrl: string } {
+  return {
+    id,
+    runtimeId: 'opencode',
+    terminalName,
     projectDir: '/tmp/project',
     openCodeSessionId: sessionId,
     openCodeServerUrl: 'http://127.0.0.1:4096',
+  };
+}
+
+function createPersistedClaudeAgent(
+  id: number,
+  terminalName: string,
+  sessionId = 'session-123',
+): PersistedAgent {
+  return {
+    id,
+    runtimeId: 'claude-code',
+    terminalName,
+    transcriptFile: `/tmp/project/${sessionId}.jsonl`,
+    projectDir: '/tmp/project',
+    runtimeSession: {
+      id: sessionId,
+    },
   };
 }
 
@@ -287,6 +334,10 @@ async function run(name: string, fn: () => Promise<void>): Promise<void> {
 
 async function main(): Promise<void> {
   try {
+    assert.equal(
+      runtimeAdapterStubModule.getRuntimeAdapterById('claude-code').supportsWatchAllSessions,
+      true,
+    );
     defaultRuntimeAdapter = claudeRuntimeAdapterStub;
     const {
       getProjectDirPath,
@@ -424,8 +475,45 @@ async function main(): Promise<void> {
       ]);
       assert.equal(createdTerminals[0].showCount, 1);
       assert.equal(state.agents.get(14)?.terminalRef, createdTerminals[0]);
-      assert.equal(state.agents.get(14)?.openCodeServerUrl, 'http://127.0.0.1:5001');
+      assert.equal(state.agents.get(14)?.runtimeSession?.serverUrl, 'http://127.0.0.1:5001');
     });
+
+    await run(
+      'restores legacy persisted OpenCode session metadata when the live terminal is gone',
+      async () => {
+        const state = createLaunchState();
+        resolveRestoreSessionImpl = async () => ({
+          command:
+            'opencode attach http://127.0.0.1:5001 --session session-123 --dir "/tmp/project"',
+          serverUrl: 'http://127.0.0.1:5001',
+        });
+
+        await restoreAgents(
+          createExtensionContextStub([createLegacyPersistedOpenCodeAgent(16, 'OpenCode #16')]),
+          state.nextAgentIdRef,
+          state.nextTerminalIndexRef,
+          state.agents,
+          state.knownJsonlFiles,
+          state.fileWatchers,
+          state.pollingTimers,
+          state.waitingTimers,
+          state.permissionTimers,
+          state.jsonlPollTimers,
+          state.projectScanTimerRef,
+          state.activeAgentIdRef,
+          state.webview,
+          state.persistAgents,
+        );
+
+        assert.equal(createdTerminals.length, 1);
+        assert.equal(createdTerminals[0].name, 'OpenCode #16');
+        assert.deepEqual(createdTerminals[0].sentTexts, [
+          'opencode attach http://127.0.0.1:5001 --session session-123 --dir "/tmp/project"',
+        ]);
+        assert.equal(state.agents.get(16)?.runtimeSession?.id, 'session-123');
+        assert.equal(state.agents.get(16)?.runtimeSession?.serverUrl, 'http://127.0.0.1:5001');
+      },
+    );
 
     await run(
       'restores a degraded OpenCode agent when reattach cannot be resolved and no live terminal exists',
@@ -461,6 +549,31 @@ async function main(): Promise<void> {
         assert.deepEqual(webviewMessages, []);
       },
     );
+
+    await run('skips restoring Claude agents when the persisted terminal is missing', async () => {
+      const state = createLaunchState();
+
+      await restoreAgents(
+        createExtensionContextStub([createPersistedClaudeAgent(17, 'Claude Code #17')]),
+        state.nextAgentIdRef,
+        state.nextTerminalIndexRef,
+        state.agents,
+        state.knownJsonlFiles,
+        state.fileWatchers,
+        state.pollingTimers,
+        state.waitingTimers,
+        state.permissionTimers,
+        state.jsonlPollTimers,
+        state.projectScanTimerRef,
+        state.activeAgentIdRef,
+        state.webview,
+        state.persistAgents,
+      );
+
+      assert.equal(createdTerminals.length, 0);
+      assert.equal(state.agents.has(17), false);
+      assert.equal(state.getPersistCalls(), 1);
+    });
 
     await run(
       'keeps restored OpenCode agents with no transcript path when no persisted session can be resolved',
@@ -531,7 +644,7 @@ async function main(): Promise<void> {
         );
 
         assert.deepEqual(terminal.sentTexts, []);
-        assert.equal(state.agents.get(8)?.openCodeServerUrl, 'http://127.0.0.1:4096');
+        assert.equal(state.agents.get(8)?.runtimeSession?.serverUrl, 'http://127.0.0.1:4096');
       },
     );
 
@@ -565,7 +678,7 @@ async function main(): Promise<void> {
         );
 
         assert.deepEqual(terminal.sentTexts, []);
-        assert.equal(state.agents.get(13)?.openCodeServerUrl, 'http://127.0.0.1:5001');
+        assert.equal(state.agents.get(13)?.runtimeSession?.serverUrl, 'http://127.0.0.1:5001');
       },
     );
 
@@ -620,7 +733,7 @@ async function main(): Promise<void> {
           assert.equal(state.agents.get(11)?.status, 'active');
           assert.deepEqual(restoredTerminal.sentTexts, []);
           assert.equal(restoredTerminal.disposed, false);
-          assert.equal(state.agents.get(11)?.openCodeServerUrl, 'http://127.0.0.1:4096');
+          assert.equal(state.agents.get(11)?.runtimeSession?.serverUrl, 'http://127.0.0.1:4096');
         } finally {
           timeoutCapture.restore();
         }
@@ -704,7 +817,7 @@ async function main(): Promise<void> {
       );
 
       assert.deepEqual(terminal.sentTexts, []);
-      assert.equal(state.agents.get(9)?.openCodeServerUrl, 'http://127.0.0.1:5001');
+      assert.equal(state.agents.get(9)?.runtimeSession?.serverUrl, 'http://127.0.0.1:5001');
     });
 
     await run(
@@ -725,11 +838,10 @@ async function main(): Promise<void> {
           terminalRef: terminal as unknown as vscode.Terminal,
           isExternal: false,
           projectDir: '/tmp/project',
-          jsonlFile: '',
-          openCodeSessionId: 'session-123',
-          openCodeServerUrl: 'http://127.0.0.1:4096',
-          fileOffset: 0,
-          lineBuffer: '',
+          runtimeSession: {
+            id: 'session-123',
+            serverUrl: 'http://127.0.0.1:4096',
+          },
           activeToolIds: new Set(),
           activeToolStatuses: new Map(),
           activeToolNames: new Map(),
@@ -740,10 +852,6 @@ async function main(): Promise<void> {
           status: 'active',
           isWaiting: false,
           permissionSent: false,
-          hadToolsInTurn: false,
-          lastDataAt: 0,
-          linesProcessed: 0,
-          seenUnknownRecordTypes: new Set(),
         });
 
         await restoreAgents(
@@ -777,11 +885,10 @@ async function main(): Promise<void> {
         runtimeId: 'opencode',
         isExternal: false,
         projectDir: '/tmp/project',
-        jsonlFile: '',
-        openCodeSessionId: 'session-4',
-        openCodeServerUrl: 'http://127.0.0.1:4096',
-        fileOffset: 0,
-        lineBuffer: '',
+        runtimeSession: {
+          id: 'session-4',
+          serverUrl: 'http://127.0.0.1:4096',
+        },
         activeToolIds: new Set(),
         activeToolStatuses: new Map(),
         activeToolNames: new Map(),
@@ -793,10 +900,6 @@ async function main(): Promise<void> {
         statusDetail: 'transport failed',
         isWaiting: false,
         permissionSent: false,
-        hadToolsInTurn: false,
-        lastDataAt: 0,
-        linesProcessed: 0,
-        seenUnknownRecordTypes: new Set(),
       });
 
       sendCurrentAgentStatuses(agents, createWebviewStub(messages));
@@ -821,11 +924,10 @@ async function main(): Promise<void> {
           runtimeId: 'opencode',
           isExternal: false,
           projectDir: '/tmp/project',
-          jsonlFile: '',
-          openCodeSessionId: 'session-6',
-          openCodeServerUrl: 'http://127.0.0.1:4096',
-          fileOffset: 0,
-          lineBuffer: '',
+          runtimeSession: {
+            id: 'session-6',
+            serverUrl: 'http://127.0.0.1:4096',
+          },
           activeToolIds: new Set(['call-parent']),
           activeToolStatuses: new Map([['call-parent', 'running']]),
           activeToolNames: new Map([['call-parent', 'Task']]),
@@ -836,10 +938,6 @@ async function main(): Promise<void> {
           status: 'active',
           isWaiting: false,
           permissionSent: true,
-          hadToolsInTurn: false,
-          lastDataAt: 0,
-          linesProcessed: 0,
-          seenUnknownRecordTypes: new Set(),
         });
 
         sendExistingAgents(agents, createExtensionContextStub([]), createWebviewStub(messages));
@@ -897,11 +995,10 @@ async function main(): Promise<void> {
           runtimeId: 'opencode',
           isExternal: false,
           projectDir: '/tmp/project',
-          jsonlFile: '',
-          openCodeSessionId: 'session-10',
-          openCodeServerUrl: 'http://127.0.0.1:4096',
-          fileOffset: 0,
-          lineBuffer: '',
+          runtimeSession: {
+            id: 'session-10',
+            serverUrl: 'http://127.0.0.1:4096',
+          },
           activeToolIds: new Set(['call-parent']),
           activeToolStatuses: new Map([['call-parent', 'running']]),
           activeToolNames: new Map([['call-parent', 'Task']]),
@@ -912,10 +1009,6 @@ async function main(): Promise<void> {
           status: 'active',
           isWaiting: false,
           permissionSent: false,
-          hadToolsInTurn: false,
-          lastDataAt: 0,
-          linesProcessed: 0,
-          seenUnknownRecordTypes: new Set(),
         });
 
         sendCurrentAgentStatuses(agents, createWebviewStub(messages));
@@ -957,11 +1050,10 @@ async function main(): Promise<void> {
           runtimeId: 'opencode',
           isExternal: false,
           projectDir: '/tmp/project',
-          jsonlFile: '',
-          openCodeSessionId: 'session-9',
-          openCodeServerUrl: 'http://127.0.0.1:4096',
-          fileOffset: 0,
-          lineBuffer: '',
+          runtimeSession: {
+            id: 'session-9',
+            serverUrl: 'http://127.0.0.1:4096',
+          },
           activeToolIds: new Set(['call-parent']),
           activeToolStatuses: new Map([['call-parent', 'running']]),
           activeToolNames: new Map([['call-parent', 'Task']]),
@@ -972,10 +1064,6 @@ async function main(): Promise<void> {
           status: 'active',
           isWaiting: false,
           permissionSent: true,
-          hadToolsInTurn: false,
-          lastDataAt: 0,
-          linesProcessed: 0,
-          seenUnknownRecordTypes: new Set(),
         });
 
         sendCurrentAgentStatuses(agents, createWebviewStub(messages));

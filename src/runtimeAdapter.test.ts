@@ -9,16 +9,81 @@ import {
   claudeCodeRuntimeAdapter,
   getDefaultRuntimeAdapter,
   getOpenCodeLaunchFailureMessage,
+  getPromptDeliveryMode,
+  getRuntimeAdapterById,
+  getTranscriptRuntimeAdapter,
   openCodeRuntimeAdapter,
   resolveRestoreSession,
   resolveRestoreSessionCommand,
 } from './runtimeAdapter.js';
+import * as runtimeRegistry from './runtimes/registry/runtimeRegistry.js';
+import { deliverPromptToAgent } from './runtimes/shared/promptDelivery.js';
 
 const sessionId = 'session-123';
 const cwd = '/tmp/My Project';
 
 async function main(): Promise<void> {
+  assert.equal(claudeCodeRuntimeAdapter, runtimeRegistry.claudeCodeRuntimeAdapter);
+  assert.equal(getDefaultRuntimeAdapter, runtimeRegistry.getDefaultRuntimeAdapter);
+  assert.equal(getOpenCodeLaunchFailureMessage, runtimeRegistry.getOpenCodeLaunchFailureMessage);
+  assert.equal(getPromptDeliveryMode, runtimeRegistry.getPromptDeliveryMode);
+  assert.equal(getTranscriptRuntimeAdapter, runtimeRegistry.getTranscriptRuntimeAdapter);
+  assert.equal(getRuntimeAdapterById, runtimeRegistry.getRuntimeAdapterById);
+  assert.equal(openCodeRuntimeAdapter, runtimeRegistry.openCodeRuntimeAdapter);
+  assert.equal(resolveRestoreSession, runtimeRegistry.resolveRestoreSession);
+  assert.equal(resolveRestoreSessionCommand, runtimeRegistry.resolveRestoreSessionCommand);
   assert.equal(getDefaultRuntimeAdapter().id, 'claude-code');
+
+  const terminalSentTexts: string[] = [];
+  let terminalShowCount = 0;
+  const terminal = {
+    show() {
+      terminalShowCount += 1;
+    },
+    sendText(text: string) {
+      terminalSentTexts.push(text);
+    },
+  } as unknown as import('vscode').Terminal;
+  const originalOpenCodeSendPrompt = openCodeRuntimeAdapter.sendPrompt;
+  let openCodeSendPromptCalls = 0;
+  openCodeRuntimeAdapter.sendPrompt = async () => {
+    openCodeSendPromptCalls += 1;
+  };
+
+  try {
+    await deliverPromptToAgent(
+      {
+        id: 1,
+        runtimeId: 'opencode',
+        terminalRef: terminal,
+        isExternal: false,
+        projectDir: cwd,
+        runtimeSession: {
+          id: sessionId,
+          serverUrl: 'http://127.0.0.1:4096',
+        },
+        activeToolIds: new Set(),
+        activeToolStatuses: new Map(),
+        activeToolNames: new Map(),
+        activeSubagentToolIds: new Map(),
+        activeSubagentToolNames: new Map(),
+        activeSubagentTaskLabels: new Map(),
+        backgroundAgentToolIds: new Set(),
+        status: 'active',
+        isWaiting: false,
+        permissionSent: false,
+      },
+      'terminal first prompt',
+      'typed',
+    );
+  } finally {
+    openCodeRuntimeAdapter.sendPrompt = originalOpenCodeSendPrompt;
+  }
+
+  assert.equal(openCodeSendPromptCalls, 0);
+  assert.equal(terminalShowCount, 1);
+  assert.deepEqual(terminalSentTexts, ['terminal first prompt']);
+
   assert.equal(
     claudeCodeRuntimeAdapter.buildLaunchCommand(sessionId),
     `claude --session-id ${sessionId}`,
@@ -31,15 +96,16 @@ async function main(): Promise<void> {
     claudeCodeRuntimeAdapter.getProjectDir(cwd),
     path.join(os.homedir(), '.claude', 'projects', '-tmp-My-Project'),
   );
+  assert.equal(typeof claudeCodeRuntimeAdapter.transcript, 'object');
   assert.equal(
-    claudeCodeRuntimeAdapter.getTranscriptFile(
+    claudeCodeRuntimeAdapter.transcript?.getTranscriptFile(
       path.join(os.homedir(), '.claude', 'projects', '-tmp-My-Project'),
       sessionId,
     ),
     path.join(os.homedir(), '.claude', 'projects', '-tmp-My-Project', `${sessionId}.jsonl`),
   );
   assert.equal(openCodeRuntimeAdapter.getProjectDir(cwd), cwd);
-  assert.equal(openCodeRuntimeAdapter.getTranscriptFile(cwd, sessionId), '');
+  assert.equal(openCodeRuntimeAdapter.transcript, undefined);
   assert.equal(
     openCodeRuntimeAdapter.reopenSessionCommand?.(
       '/tmp/My Project',
@@ -97,6 +163,21 @@ async function main(): Promise<void> {
   });
 
   try {
+    const openCodeResolveRestoreSession = (
+      openCodeRuntimeAdapter as typeof openCodeRuntimeAdapter & {
+        resolveRestoreSession?: (
+          cwd: string,
+          sessionId: string,
+          serverUrl?: string,
+        ) => Promise<{ command: string | null; serverUrl?: string }>;
+      }
+    ).resolveRestoreSession;
+    assert.equal(typeof openCodeResolveRestoreSession, 'function');
+    assert.deepEqual(await openCodeResolveRestoreSession?.(cwd, sessionId, healthyServerUrl), {
+      command: `opencode attach ${healthyServerUrl} --session session-123 --dir "/tmp/My Project"`,
+      serverUrl: healthyServerUrl,
+    });
+
     assert.equal(
       await resolveRestoreSessionCommand('opencode', cwd, sessionId, healthyServerUrl),
       `opencode attach ${healthyServerUrl} --session session-123 --dir "/tmp/My Project"`,
@@ -107,13 +188,13 @@ async function main(): Promise<void> {
       serverUrl: healthyServerUrl,
     });
 
-    const originalFetch = globalThis.fetch;
     const tempBinDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixel-agents-opencode-bin-'));
     const fakeOpenCodePath = path.join(tempBinDir, 'opencode');
     const tempProjectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixel-agents-opencode-project-'));
     fs.writeFileSync(fakeOpenCodePath, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
     const originalPath = process.env.PATH ?? '';
     process.env.PATH = `${tempBinDir}:${originalPath}`;
+    const originalFetch = globalThis.fetch;
     let createdSessionBody = '';
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url =
