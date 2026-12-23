@@ -98,7 +98,7 @@
     "release-check": "npm run rc:check && node -e \"const { spawnSync } = require('node:child_process'); const env = 'PIXEL_E2E_LIVE_OPENCODE'; if (process.env[env] !== '1') { console.error('release-check requires ' + env + '=1 so the live OpenCode smoke actually runs.'); process.exit(1); } const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm'; const result = spawnSync(npmCmd, ['run', 'e2e:live-opencode'], { stdio: 'inherit' }); process.exit(result.status ?? 1);\" && npx @vscode/vsce package --out artifacts/pixel-agents.vsix && node scripts/verify-vsix.mjs artifacts/pixel-agents.vsix"
   },
   "devDependencies": {
-    "@anthropic-ai/sdk": "^0.80.0",
+    "@anthropic-ai/sdk": "^1.23.0",
     "@playwright/test": "^1.58.2",
     "@types/node": "25.x",
     "@types/pngjs": "^6.0.5",
