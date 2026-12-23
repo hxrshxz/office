@@ -1,3 +1,7 @@
+<p align="center">
+  <video src="https://github.com/hxrshxz/pixel-agents/raw/master/docs/media/demo.mp4" controls muted width="100%"></video>
+</p>
+
 <h1 align="center">Office</h1>
 
 <h2 align="center">A collaborative workspace where AI coding agents come to life</h2>
