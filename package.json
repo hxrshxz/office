@@ -6,11 +6,11 @@
   "publisher": "hxrshxz",
   "repository": {
     "type": "git",
-    "url": "https://github.com/hxrshxz/pixel-agents"
+    "url": "https://github.com/hxrshxz/office"
   },
-  "homepage": "https://github.com/hxrshxz/pixel-agents",
+  "homepage": "https://github.com/hxrshxz/office",
   "bugs": {
-    "url": "https://github.com/hxrshxz/pixel-agents/issues"
+    "url": "https://github.com/hxrshxz/office/issues"
   },
   "icon": "icon.png",
   "license": "MIT",

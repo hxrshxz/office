@@ -14,8 +14,8 @@ This project is licensed under the [MIT License](LICENSE), so your contributions
 ### Setup
 
 ```bash
-git clone https://github.com/hxrshxz/pixel-agents.git
-cd pixel-agents
+git clone https://github.com/hxrshxz/office.git
+cd office
 npm install
 npm --prefix call-ui install
 npm --prefix collab-backend install
@@ -213,11 +213,11 @@ Keep asset updates small and verify the generated catalog or sprites in the runn
 
 ## Reporting Bugs
 
-[Open a bug report](https://github.com/hxrshxz/pixel-agents/issues/new?template=bug_report.yml) — the form will guide you through providing the details we need.
+[Open a bug report](https://github.com/hxrshxz/office/issues/new?template=bug_report.yml) — the form will guide you through providing the details we need.
 
 ## Feature Requests
 
-Have an idea? [Open a feature request](https://github.com/hxrshxz/pixel-agents/issues/new?template=feature_request.yml) — the form will guide you through describing the problem and your proposed solution. You can also browse and join ongoing conversations in [Discussions](https://github.com/hxrshxz/pixel-agents/discussions).
+Have an idea? [Open a feature request](https://github.com/hxrshxz/office/issues/new?template=feature_request.yml) — the form will guide you through describing the problem and your proposed solution. You can also browse and join ongoing conversations in [Discussions](https://github.com/hxrshxz/office/discussions).
 
 ## Security Issues
 

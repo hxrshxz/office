@@ -1,5 +1,5 @@
 <p align="center">
-  <video src="https://github.com/hxrshxz/pixel-agents/raw/master/docs/media/demo.mp4" controls muted width="100%"></video>
+  <video src="https://github.com/hxrshxz/office/raw/master/docs/media/demo.mp4" controls muted width="100%"></video>
 </p>
 
 <h1 align="center">Office</h1>
@@ -25,7 +25,7 @@ Collaboration runs on a serverless Cloudflare Workers backend, with LiveKit voic
 - **Diverse characters** — 6 diverse characters. These are based on the amazing work of [JIK-A-4, Metro City](https://jik-a-4.itch.io/metrocity-free-topdown-character-pack).
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/hxrshxz/pixel-agents/master/webview-ui/public/characters.png" alt="Office characters" width="320" height="72" style="image-rendering: pixelated;">
+  <img src="https://raw.githubusercontent.com/hxrshxz/office/master/webview-ui/public/characters.png" alt="Office characters" width="320" height="72" style="image-rendering: pixelated;">
 </p>
 
 ## Requirements
@@ -58,8 +58,8 @@ Make sure `opencode` works in your shell, install the extension, then open the *
 ### Contributor Quickstart
 
 ```bash
-git clone https://github.com/hxrshxz/pixel-agents.git
-cd pixel-agents
+git clone https://github.com/hxrshxz/office.git
+cd office
 npm install
 cd webview-ui && npm install && cd ..
 npm run build
@@ -173,12 +173,12 @@ For this to work, the architecture needs to be modular at every level:
 - **Agent-agnostic**: Claude Code today, but built to support Codex, OpenCode, Gemini, Cursor, Copilot, and others through composable adapters.
 - **Theme-agnostic**: community-created assets, skins, and themes from any contributor.
 
-We're actively working on the core module and adapter architecture that makes this possible. If you're interested to talk about this further, please visit our [Discussions Section](https://github.com/hxrshxz/pixel-agents/discussions).
+We're actively working on the core module and adapter architecture that makes this possible. If you're interested to talk about this further, please visit our [Discussions Section](https://github.com/hxrshxz/office/discussions).
 
 
 ## Community & Contributing
 
-Use **[Issues](https://github.com/hxrshxz/pixel-agents/issues)** to report bugs or request features. Join **[Discussions](https://github.com/hxrshxz/pixel-agents/discussions)** for questions and conversations.
+Use **[Issues](https://github.com/hxrshxz/office/issues)** to report bugs or request features. Join **[Discussions](https://github.com/hxrshxz/office/discussions)** for questions and conversations.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for instructions on how to contribute.
 

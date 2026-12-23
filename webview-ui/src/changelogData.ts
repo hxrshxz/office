@@ -25,7 +25,7 @@ export function toMajorMinor(version: string): string {
   return parts.length >= 2 ? `${parts[0]}.${parts[1]}` : version;
 }
 
-export const CHANGELOG_REPO_URL = 'https://github.com/hxrshxz/pixel-agents';
+export const CHANGELOG_REPO_URL = 'https://github.com/hxrshxz/office';
 
 export const changelogEntries: ChangelogEntry[] = [
   {
