@@ -1,5 +1,5 @@
 <p align="center">
-  <video src="https://github.com/hxrshxz/office/raw/master/docs/media/demo.mp4" controls muted width="100%"></video>
+  <img src="https://raw.githubusercontent.com/hxrshxz/office/master/docs/media/demo.gif" alt="Office demo" width="100%">
 </p>
 
 <h1 align="center">Office</h1>
