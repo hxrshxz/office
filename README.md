@@ -1,36 +1,12 @@
-<h1 align="center">
-    <a href="https://github.com/pablodelucca/pixel-agents/discussions">
-        <img src="https://raw.githubusercontent.com/pablodelucca/pixel-agents/master/webview-ui/public/banner.png" alt="Pixel Agents">
-    </a>
-</h1>
+<h1 align="center">Office</h1>
 
-<h2 align="center" style="padding-bottom: 20px;">
-  The game interface where AI agents build real things
-</h2>
-
-<div align="center" style="margin-top: 25px;">
-
-[![version](https://img.shields.io/endpoint?url=https%3A%2F%2Fgist.githubusercontent.com%2Fpablodelucca%2F3cd28398fa4a2c0a636e1d51d41aee39%2Fraw%2Fversion.json)](https://github.com/pablodelucca/pixel-agents/releases)
-[![marketplaces](https://img.shields.io/endpoint?url=https%3A%2F%2Fgist.githubusercontent.com%2Fpablodelucca%2F3cd28398fa4a2c0a636e1d51d41aee39%2Fraw%2Finstalls.json)](https://marketplace.visualstudio.com/items?itemName=pablodelucca.pixel-agents)
-[![stars](https://img.shields.io/github/stars/pablodelucca/pixel-agents?logo=github&color=0183ff&style=flat)](https://github.com/pablodelucca/pixel-agents/stargazers)
-[![license](https://img.shields.io/github/license/pablodelucca/pixel-agents?color=0183ff&style=flat)](https://github.com/pablodelucca/pixel-agents/blob/master/LICENSE)
-[![good first issues](https://img.shields.io/github/issues/pablodelucca/pixel-agents/good%20first%20issue?color=7057ff&label=good%20first%20issues)](https://github.com/pablodelucca/pixel-agents/issues?q=is%3Aopen+is%3Aissue+label%3A%22good+first+issue%22)
-
-</div>
-
-<div align="center">
-<a href="https://marketplace.visualstudio.com/items?itemName=pablodelucca.pixel-agents">🛒 VS Code Marketplace</a> • <a href="https://github.com/pablodelucca/pixel-agents/discussions">💬 Discussions</a> • <a href="https://github.com/pablodelucca/pixel-agents/issues">🐛 Issues</a> • <a href="CONTRIBUTING.md">🤝 Contributing</a> • <a href="CHANGELOG.md">📋 Changelog</a>
-</div>
+<h2 align="center">A collaborative workspace where AI coding agents come to life</h2>
 
 <br/>
 
-Pixel Agents turns multi-agent AI systems into something you can actually see and manage. Each agent becomes a character in a pixel art office. They walk around, sit at their desk, and visually reflect what they are doing — typing when writing code, reading when searching files, waiting when it needs your attention.
+Office turns multi-agent AI systems into something you can see and manage together. Each agent becomes a character in a shared pixel-art office that reflects what it is doing, while teammates chat and call in the same room. It is agent-agnostic through a pluggable runtime adapter layer, supports OpenCode and Claude Code today, and ships as a VS Code extension.
 
-Pixel Agents is now **OpenCode-first** in VS Code. OpenCode is the primary runtime and command flow; Claude Code remains available as a legacy fallback where needed.
-
-This is the source code for the free Pixel Agents extension for VS Code — install from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=pablodelucca.pixel-agents) or [Open VSX](https://open-vsx.org/extension/pablodelucca/pixel-agents) with the full furniture catalog included.
-
-![Pixel Agents screenshot](https://raw.githubusercontent.com/pablodelucca/pixel-agents/master/webview-ui/public/Screenshot.jpg)
+Collaboration runs on a serverless Cloudflare Workers backend, with LiveKit voice/video calls, room chat, and voice input.
 
 ## Features
 
@@ -45,7 +21,7 @@ This is the source code for the free Pixel Agents extension for VS Code — inst
 - **Diverse characters** — 6 diverse characters. These are based on the amazing work of [JIK-A-4, Metro City](https://jik-a-4.itch.io/metrocity-free-topdown-character-pack).
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/pablodelucca/pixel-agents/master/webview-ui/public/characters.png" alt="Pixel Agents characters" width="320" height="72" style="image-rendering: pixelated;">
+  <img src="https://raw.githubusercontent.com/hxrshxz/pixel-agents/master/webview-ui/public/characters.png" alt="Office characters" width="320" height="72" style="image-rendering: pixelated;">
 </p>
 
 ## Requirements
@@ -57,11 +33,11 @@ This is the source code for the free Pixel Agents extension for VS Code — inst
 
 ## Getting Started
 
-If you just want to use Pixel Agents, install the [VS Code extension](https://marketplace.visualstudio.com/items?itemName=pablodelucca.pixel-agents), make sure `opencode` works in your shell, then open the **Pixel Agents** panel.
+Make sure `opencode` works in your shell, install the extension, then open the **Office** panel. To build from source, see below.
 
 ### Usage
 
-1. Open the **Pixel Agents** panel.
+1. Open the **Office** panel.
 2. Click **+ Agent** to start a new **OpenCode** agent.
 3. Start working in the spawned terminal and watch the office react in real time.
 4. Click a character to select it, then click a seat to reassign it.
@@ -71,14 +47,14 @@ If you just want to use Pixel Agents, install the [VS Code extension](https://ma
 
 | Command | What it does |
 | --- | --- |
-| `Pixel Agents: Show Panel` | Reveals the Pixel Agents panel |
-| `Pixel Agents: Open OpenCode Agent` | Starts a new OpenCode agent |
-| `Pixel Agents: Open Claude Agent (Legacy)` | Starts a Claude Code agent |
-| `Pixel Agents: Export Layout as Default` | Writes the current layout to `webview-ui/public/assets/default-layout-{N}.json` for development |
+| `Office: Show Panel` | Reveals the Office panel |
+| `Office: Open OpenCode Agent` | Starts a new OpenCode agent |
+| `Office: Open Claude Agent (Legacy)` | Starts a Claude Code agent |
+| `Office: Export Layout as Default` | Writes the current layout to `webview-ui/public/assets/default-layout-{N}.json` for development |
 ### Contributor Quickstart
 
 ```bash
-git clone https://github.com/pablodelucca/pixel-agents.git
+git clone https://github.com/hxrshxz/pixel-agents.git
 cd pixel-agents
 npm install
 cd webview-ui && npm install && cd ..
@@ -132,7 +108,7 @@ The hardened hosted flow is backend-issued and room-authenticated:
 1. Deploy `collab-backend/` to Cloudflare Workers.
 2. Configure Wrangler secrets on the backend for `JWT_SECRET`, `ADMIN_SECRET`, and optional `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, and `LIVEKIT_SERVER_URL` if you want managed hosted calls.
 3. Issue a `setup-token v2` from `POST /api/setup-token/issue` using the backend `ADMIN_SECRET`.
-4. Apply that setup token in Pixel Agents.
+4. Apply that setup token in Office.
 
 `setup-token v2` bootstraps hosted access with the backend URL, a signed invite, and optional hosted LiveKit `serverUrl`. It does **not** distribute LiveKit signing secrets or reusable room-authority secrets to clients.
 
@@ -140,19 +116,19 @@ Hosted room joins require signed invite metadata, and room state mutations stay 
 
 ## Browser Companion Calls
 
-Pixel Agents includes a small browser companion page for LiveKit audio and screen share.
+Office includes a small browser companion page for LiveKit audio and screen share.
 
 - The extension opens the browser companion with a short-lived `launchId`.
 - The companion fetches the one-time launch payload from the local `127.0.0.1` call server before connecting.
 - LiveKit tokens are not placed in browser URL query params.
 
-For hosted collaboration, the practical call path is still room-based: host and guest join the same Pixel Agents collab room first, then launch the browser companion from the toolbar.
+For hosted collaboration, the practical call path is still room-based: host and guest join the same Office collab room first, then launch the browser companion from the toolbar.
 
 See [docs/release-checklist.md](docs/release-checklist.md) for the deployment, release, and verification checklist that matches the shipped flow.
 
 ## How It Works
 
-Pixel Agents launches OpenCode by default and maps runtime activity into the office view. Claude Code is still supported as a legacy fallback, and Claude transcript files remain part of the current activity-tracking pipeline.
+Office launches OpenCode by default and maps runtime activity into the office view. Claude Code is still supported as a legacy fallback, and Claude transcript files remain part of the current activity-tracking pipeline.
 
 The webview runs a lightweight game loop with canvas rendering, BFS pathfinding, and a character state machine (idle → walk → type/read). Everything is pixel-perfect at integer zoom levels.
 
@@ -172,9 +148,9 @@ The webview runs a lightweight game loop with canvas rendering, BFS pathfinding,
 If an agent does not spawn, attach, or update correctly:
 
 1. **Check the runtime first** — confirm `opencode` is installed and works in your shell. If you are using the legacy path, confirm `claude` is installed too.
-2. **Use Debug View** — in the Pixel Agents panel, open **Settings** and enable **Debug View** to inspect per-agent connection details.
+2. **Use Debug View** — in the Office panel, open **Settings** and enable **Debug View** to inspect per-agent connection details.
 3. **Check persisted files** — verify `~/.pixel-agents/layout.json` and `~/.pixel-agents/config.json` are valid if layout or asset settings look wrong.
-4. **Use the Debug Console** — when running from source, open **View > Debug Console** and search for `[Pixel Agents]` for launch, restore, and activity logs.
+4. **Use the Debug Console** — when running from source, open **View > Debug Console** and search for `[Office]` for launch, restore, and activity logs.
 
 ## Where This Is Going
 
@@ -193,31 +169,16 @@ For this to work, the architecture needs to be modular at every level:
 - **Agent-agnostic**: Claude Code today, but built to support Codex, OpenCode, Gemini, Cursor, Copilot, and others through composable adapters.
 - **Theme-agnostic**: community-created assets, skins, and themes from any contributor.
 
-We're actively working on the core module and adapter architecture that makes this possible. If you're interested to talk about this further, please visit our [Discussions Section](https://github.com/pablodelucca/pixel-agents/discussions).
+We're actively working on the core module and adapter architecture that makes this possible. If you're interested to talk about this further, please visit our [Discussions Section](https://github.com/hxrshxz/pixel-agents/discussions).
 
 
 ## Community & Contributing
 
-Use **[Issues](https://github.com/pablodelucca/pixel-agents/issues)** to report bugs or request features. Join **[Discussions](https://github.com/pablodelucca/pixel-agents/discussions)** for questions and conversations.
+Use **[Issues](https://github.com/hxrshxz/pixel-agents/issues)** to report bugs or request features. Join **[Discussions](https://github.com/hxrshxz/pixel-agents/discussions)** for questions and conversations.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for instructions on how to contribute.
 
 Please read our [Code of Conduct](CODE_OF_CONDUCT.md) before participating.
-
-## Supporting the Project
-
-If you find Pixel Agents useful, consider supporting its development:
-
-<a href="https://github.com/sponsors/pablodelucca">
-  <img src="https://img.shields.io/badge/Sponsor-GitHub-ea4aaa?logo=github" alt="GitHub Sponsors">
-</a>
-<a href="https://ko-fi.com/pablodelucca">
-  <img src="https://img.shields.io/badge/Support-Ko--fi-ff5e5b?logo=ko-fi" alt="Ko-fi">
-</a>
-
-## Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=pablodelucca/pixel-agents&type=Date)](https://www.star-history.com/?repos=pablodelucca%2Fpixel-agents&type=date&legend=bottom-right)
 
 ## License
 
